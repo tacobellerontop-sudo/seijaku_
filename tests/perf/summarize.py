@@ -50,6 +50,21 @@ def main(folder):
             vals.append(mean(got))
         print(f"| {variant} | {len(rs)} | " + " | ".join("" if v is None else str(v) for v in vals) + " |")
     print()
+    print("Per run: variant, Speedometer, pages USS MB, pages CPU s, idle CPU s, processes")
+    print()
+    for variant, rs in runs.items():
+        for r in rs:
+            ph = r["phases"]
+            print(f"- {variant}: {r.get('speedometer')}, {ph.get('pages', {}).get('uss_end_mb')}, "
+                  f"{ph.get('pages', {}).get('cpu_s')}, {ph.get('idle', {}).get('cpu_s')}, {ph.get('idle', {}).get('procs_end')}")
+    print()
+    for variant, rs in runs.items():
+        for r in rs[:1]:
+            top = r.get("idle_processes") or []
+            if top:
+                print(f"Idle minute, busiest processes ({variant}): " + "; ".join(
+                    f"{p['type']} {p['origin'] or ''} {p['cpuMs']} ms {p['mb']} MB" for p in top[:8]))
+                print()
     for variant, rs in runs.items():
         for r in rs:
             if r.get("errors"):

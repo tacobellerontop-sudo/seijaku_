@@ -34,6 +34,22 @@
   const ask = (tab, name) =>
     tab.browser.browsingContext.currentWindowGlobal.getActor("SeijakuPerf").sendQuery(name);
 
+  async function procInfo() {
+    let info = await ChromeUtils.requestProcInfo();
+    let list = [{ pid: info.pid, type: "parent", origin: "", cpuMs: info.cpuTime / 1e6, mb: Math.round(info.memory / 2 ** 20), pages: [] }];
+    for (let c of info.children) {
+      list.push({
+        pid: c.pid,
+        type: c.type,
+        origin: c.origin || "",
+        cpuMs: c.cpuTime / 1e6,
+        mb: Math.round(c.memory / 2 ** 20),
+        pages: (c.windows || []).map(w => String(w.documentURI?.spec || "")).filter(Boolean).slice(0, 4),
+      });
+    }
+    return list;
+  }
+
   async function run() {
     window.maximize();
     let sites = prefs.getStringPref("seijaku.perf.sites").split("|").filter(Boolean);
@@ -82,7 +98,13 @@
     }
 
     await phase("idle");
+    let before = await procInfo();
     await sleep(idleSeconds * 1000);
+    let after = await procInfo();
+    // Where the idle minute's CPU went, busiest process first.
+    results.idleProcesses = after
+      .map(p => ({ ...p, cpuMs: Math.round(p.cpuMs - (before.find(b => b.pid == p.pid)?.cpuMs ?? 0)) }))
+      .sort((a, b) => b.cpuMs - a.cpuMs);
     await phase("done");
     await save();
   }
