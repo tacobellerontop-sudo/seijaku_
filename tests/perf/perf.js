@@ -1,0 +1,103 @@
+/* Seijaku performance benchmark driver (tests/perf). bench.py copies
+   this into a packaged build and adds it after seijaku.js. It runs the
+   same script bench.py runs in Chromium: Speedometer in a fresh tab,
+   then each heavy page in its own tab, then an idle minute. Phase
+   names go to perf-phase.txt (bench.py samples memory and CPU from
+   outside and tags each sample with the phase), page numbers to
+   perf-results.json. Never part of a release. */
+
+"use strict";
+
+(() => {
+  for (let win of Services.wm.getEnumerator("seijaku:main")) {
+    if (win != window) {
+      return;
+    }
+  }
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const dir = PathUtils.profileDir;
+  const prefs = Services.prefs;
+  const results = { pages: [], speedometer: null, errors: [] };
+
+  const phase = name => IOUtils.writeUTF8(PathUtils.join(dir, "perf-phase.txt"), name);
+  const save = () => IOUtils.writeJSON(PathUtils.join(dir, "perf-results.json"), results);
+
+  try {
+    ChromeUtils.registerWindowActor("SeijakuPerf", {
+      child: { esModuleURI: "resource://seijaku/SeijakuPerfChild.sys.mjs" },
+      matches: ["http://*/*", "https://*/*"],
+      messageManagerGroups: ["browsers"],
+      safeForUntrustedWebProcess: true,
+    });
+  } catch (e) {}
+
+  const ask = (tab, name) =>
+    tab.browser.browsingContext.currentWindowGlobal.getActor("SeijakuPerf").sendQuery(name);
+
+  async function run() {
+    window.maximize();
+    let sites = prefs.getStringPref("seijaku.perf.sites").split("|").filter(Boolean);
+    let pageSeconds = prefs.getIntPref("seijaku.perf.pageSeconds", 20);
+    let idleSeconds = prefs.getIntPref("seijaku.perf.idleSeconds", 60);
+    let speedometer = prefs.getStringPref("seijaku.perf.speedometer", "");
+
+    await phase("startup");
+    await sleep(15000);
+
+    if (speedometer) {
+      await phase("speedometer");
+      let tab = Seijaku.openTab(speedometer);
+      Seijaku.selectTab(tab);
+      let start = Date.now();
+      while (Date.now() - start < 20 * 60 * 1000) {
+        await sleep(3000);
+        try {
+          let r = await ask(tab, "speedometer");
+          if (r?.hash == "#summary" && r.score) {
+            results.speedometer = parseFloat(r.score);
+            break;
+          }
+        } catch (e) {}
+      }
+      await save();
+      // Back to the one blank tab the run started with.
+      Seijaku.closeTab(tab, { force: true });
+      await phase("settle");
+      await sleep(10000);
+    }
+
+    await phase("pages");
+    for (let url of sites) {
+      let tab = Seijaku.openTab(url);
+      Seijaku.selectTab(tab);
+      await sleep(pageSeconds * 1000);
+      let nav = null;
+      try {
+        nav = await ask(tab, "nav");
+      } catch (e) {
+        results.errors.push(`${url}: ${e?.message || e}`);
+      }
+      results.pages.push({ url, load: nav?.load ?? null, dcl: nav?.dcl ?? null });
+      await save();
+    }
+
+    await phase("idle");
+    await sleep(idleSeconds * 1000);
+    await phase("done");
+    await save();
+  }
+
+  window.addEventListener("load", () => {
+    setTimeout(async () => {
+      try {
+        await run();
+      } catch (e) {
+        results.errors.push(String(e?.stack || e));
+        await save();
+      } finally {
+        await phase("done");
+        // bench.py takes its last samples, then ends the browser.
+      }
+    }, 0);
+  }, { once: true });
+})();
