@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>video: loading</title>
+<!-- A muted autoplaying loop, like a news front page's: Seijaku pauses it
+     while its tab is hidden and plays it again when the tab shows. The
+     title tells the smoke test which it is doing. -->
+<video id="v" src="silent.webm" muted autoplay loop playsinline width="320" height="240"></video>
+<script>
+  let v = document.getElementById("v");
+  v.addEventListener("playing", () => (document.title = "video: playing"));
+  v.addEventListener("pause", () => (document.title = "video: paused"));
+</script>

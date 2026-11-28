@@ -297,6 +297,7 @@ window.addEventListener("DOMContentLoaded", () => {
    what Seijaku uses right now, measured every two seconds while this
    page is on screen. */
 function initLimiter() {
+  bindBool("setting-pause-hidden-video", "seijaku.media.pauseHiddenVideo");
   let L;
   try {
     L = ChromeUtils.importESModule("resource://seijaku/Limiter.sys.mjs");

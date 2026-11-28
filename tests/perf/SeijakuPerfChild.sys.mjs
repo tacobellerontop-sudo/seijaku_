@@ -23,6 +23,7 @@ export class SeijakuPerfChild extends JSWindowActorChild {
         muted: m.muted || m.volume == 0,
         size: m.localName == "video" ? `${m.videoWidth}x${m.videoHeight}` : "",
         time: Math.round(m.currentTime),
+        decodeSuspended: !!m.isVideoDecodingSuspended,
       }));
     }
     return null;

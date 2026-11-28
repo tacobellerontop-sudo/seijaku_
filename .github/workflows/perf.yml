@@ -9,7 +9,7 @@ name: Performance
 on:
   push:
     branches: ['claude/**']
-    paths: ['tests/perf/**', '.github/workflows/perf.yml']
+    paths: ['shell/**', 'tests/perf/**', '.github/workflows/perf.yml']
   workflow_dispatch:
 
 permissions:
@@ -24,8 +24,8 @@ jobs:
       matrix:
         rep: [1, 2, 3]
         variant:
-          - { name: seijaku-base, browser: seijaku, prefs: '[]' }
-          - { name: autoplay-off, browser: seijaku, prefs: '[["media.autoplay.default", 5]]' }
+          - { name: seijaku-new, browser: seijaku, prefs: '[]' }
+          - { name: video-pause-off, browser: seijaku, prefs: '[["seijaku.media.pauseHiddenVideo", false]]' }
           - { name: ungoogled-chromium, browser: chromium, prefs: '[]' }
     steps:
       - uses: actions/checkout@v4
