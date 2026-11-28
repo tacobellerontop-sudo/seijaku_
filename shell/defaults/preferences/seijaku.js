@@ -16,6 +16,7 @@ pref("seijaku.limiter.ram.enabled", false);    // RAM limiter (Settings > Perfor
 pref("seijaku.limiter.ram.mb", 2048);
 pref("seijaku.limiter.cpu.enabled", false);    // CPU limiter: tighter background timers, sleeps the busiest background tab
 pref("seijaku.limiter.cpu.percent", 50);       // share of the whole processor
+pref("seijaku.media.pauseHiddenVideo", true);  // silent videos pause in background tabs (Settings > Performance)
 pref("seijaku.tabs.position", "top");           // top, bottom, left or right (Settings)
 pref("seijaku.startup", "restore");            // restore, home or blank (Settings)
 pref("seijaku.trackingprotection", "strict");  // strict, standard or off (Settings) — strict is the bundle below, kept as the default so the setting never weakens anyone on its own

@@ -516,6 +516,8 @@
 
     await privateChecks();
 
+    await videoChecks();
+
     await limiterChecks();
 
     await extensionChecks();
@@ -749,6 +751,40 @@
      tiny CPU cap, a background page burning a processor gets its tab
      slept; the background timer budget follows the CPU switch; and
      Settings shows live usage. Both limits are off again afterwards. */
+  /* A muted autoplaying video pauses a few seconds after its tab goes
+     to the background and plays again when the tab shows; the same
+     video in a tab that stays on screen keeps playing. */
+  async function videoChecks() {
+    await check("a silent video pauses in a background tab and resumes when shown", async () => {
+      let tab = await openAndLoad("video.html");
+      await waitFor("the video to play", () => tab.title == "video: playing");
+      let other = await openAndLoad("article.html");
+      await waitFor("the hidden video to pause", () => tab.title == "video: paused", 20000);
+      Seijaku.selectTab(tab);
+      await waitFor("the video to play again", () => tab.title == "video: playing");
+      await sleep(7000);
+      assert(tab.title == "video: playing", `paused while on screen: ${tab.title}`);
+      Seijaku.closeTab(other, { force: true });
+      Seijaku.closeTab(tab, { force: true });
+      return "paused when hidden, played when shown";
+    });
+
+    await check("with the setting off, a hidden silent video keeps playing", async () => {
+      Services.prefs.setBoolPref("seijaku.media.pauseHiddenVideo", false);
+      try {
+        let tab = await openAndLoad("video.html");
+        await waitFor("the video to play", () => tab.title == "video: playing");
+        let other = await openAndLoad("article.html");
+        await sleep(9000);
+        assert(tab.title == "video: playing", tab.title);
+        Seijaku.closeTab(other, { force: true });
+        Seijaku.closeTab(tab, { force: true });
+      } finally {
+        Services.prefs.clearUserPref("seijaku.media.pauseHiddenVideo");
+      }
+    });
+  }
+
   async function limiterChecks() {
     const { Limiter } = ChromeUtils.importESModule("resource://seijaku/Limiter.sys.mjs");
     const P = "seijaku.limiter.";

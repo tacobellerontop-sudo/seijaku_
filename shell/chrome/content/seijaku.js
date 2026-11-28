@@ -86,6 +86,21 @@ for (let [name, events] of [
   } catch (e) { /* already registered by another window */ }
 }
 
+// Silent videos pause in background tabs and play again when the tab
+// shows (see SeijakuVideoChild.sys.mjs): heavy pages otherwise keep
+// decoding several muted autoplay videos nobody can see. Content side
+// only, and it only wakes on the page's visibilitychange.
+try {
+  ChromeUtils.registerWindowActor("SeijakuVideo", {
+    child: { esModuleURI: "resource://seijaku/SeijakuVideoChild.sys.mjs", events: { visibilitychange: {} } },
+    matches: ["http://*/*", "https://*/*"],
+    messageManagerGroups: ["browsers"],
+    allFrames: true,
+    // Pauses and plays the page's own silent videos, nothing else.
+    safeForUntrustedWebProcess: true,
+  });
+} catch (e) { /* already registered by another window */ }
+
 // PDFs: Firefox's own viewer (pdf.js) ships in the engine, not in the
 // dropped browser/ folder, but Firefox's front end is what starts it:
 // it registers the viewer's page actor and makes pdf.js the handler
@@ -129,7 +144,7 @@ const SESSION_FILE = "seijaku-session.json";
 const DATA_FILE = "seijaku-data.json";
 const HISTORY_LIMIT = 1000;
 const MESSAGE_MS = 4000;
-const SEIJAKU_VERSION = "1.0.12";
+const SEIJAKU_VERSION = "1.0.13";
 const UPDATE_REPO = "tacobellerontop-sudo/seijaku_";
 const UPDATE_CHECK_MS = 24 * 60 * 60 * 1000;
 // Session and data writes are batched: a page load reports its
