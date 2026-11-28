@@ -1057,9 +1057,12 @@
       let picker = mockFilePicker(PathUtils.join(dir, "saved.pdf"));
       let messages = [];
       let showMessage = Seijaku.showMessage;
-      Seijaku.showMessage = (text, ...rest) => {
-        messages.push(text);
-        return showMessage.call(Seijaku, text, ...rest);
+      Seijaku.showMessage = (text, level, ...rest) => {
+        // Errors only: "Downloaded saved.pdf" is the success note.
+        if (level == "error") {
+          messages.push(text);
+        }
+        return showMessage.call(Seijaku, text, level, ...rest);
       };
       try {
         Seijaku.selectTab(pdf);
