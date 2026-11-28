@@ -139,9 +139,7 @@
           init(bc, title, mode) {
             // The engine converts the first argument to a
             // BrowsingContext before this runs (a Window there throws).
-            if (!bc) {
-              throw new Error("init needs a BrowsingContext");
-            }
+            this.parent = String(bc);
             this.title = title;
             this.mode = mode;
           },
@@ -175,7 +173,7 @@
             if (!callback) {
               throw new Error("open() without a callback");
             }
-            shown.push({ title: this.title, mode: this.mode, name });
+            shown.push({ title: this.title, mode: this.mode, name, parent: this.parent });
             let rv = answer ? Ci.nsIFilePicker.returnOK : Ci.nsIFilePicker.returnCancel;
             Services.tm.dispatchToMainThread(() =>
               typeof callback == "function" ? callback(rv) : callback.done(rv));
@@ -1073,7 +1071,7 @@
         assert(!messages.length, messages.join(" / "));
         assert(/\.pdf$/i.test(picker.shown[0].name), `suggested name: ${picker.shown[0].name}`);
         assert(picker.shown[0].mode == Ci.nsIFilePicker.modeSave, "not a save dialog");
-        return `${picker.shown[0].name}: ${await pdfFile(PathUtils.join(dir, "saved.pdf"), "the saved PDF")}`;
+        return `${picker.shown[0].name} (${picker.shown[0].parent}): ${await pdfFile(PathUtils.join(dir, "saved.pdf"), "the saved PDF")}`;
       } finally {
         picker.restore();
         Seijaku.showMessage = showMessage;
