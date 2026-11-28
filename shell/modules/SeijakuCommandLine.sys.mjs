@@ -29,6 +29,13 @@ const FLAGS_WITH_VALUE = new Set(["app", "profile", "p", "remote-debugging-port"
 // The flag the launcher passes an address or file under.
 const OPEN_FLAG = "seijaku-open";
 const OPEN_ENV = "SEIJAKU_OPEN";
+// The taskbar jump list's tasks (JumpList.sys.mjs): open a new window
+// or a new private window. Seijaku's own names, so no handler compiled
+// into the engine acts on them. On a cold start the launcher also puts
+// the private one in SEIJAKU_WINDOW, read by the first window.
+export const NEW_WINDOW_FLAG = "seijaku-new-window";
+export const PRIVATE_WINDOW_FLAG = "seijaku-private-window";
+const WINDOW_ENV = "SEIJAKU_WINDOW";
 
 /** A file path as a file:/// address, when the file exists. */
 function fileURL(cmdLine, value) {
@@ -121,6 +128,30 @@ export function takeLaunchURLs() {
   return urls;
 }
 
+/** Whether a cold start was asked for a private window (the jump
+    list's "New private window" while Seijaku wasn't running), taken
+    once like takeLaunchURLs. */
+export function takeLaunchWindow() {
+  try {
+    let value = Services.env.get(WINDOW_ENV);
+    if (value) {
+      Services.env.set(WINDOW_ENV, "");
+      return value == "private" ? "private" : "";
+    }
+  } catch (e) { /* an ordinary start */ }
+  return "";
+}
+
+/** Any Seijaku window that can open another one. */
+function anyWindow() {
+  for (let win of Services.wm.getEnumerator("seijaku:main")) {
+    if (win.Seijaku && !win.closed && !win.Seijaku.isPopup) {
+      return win;
+    }
+  }
+  return null;
+}
+
 /** The ordinary window links go to: not private, not an extension popup. */
 function mainWindow() {
   let fallback = null;
@@ -150,6 +181,25 @@ const handler = {
       cmdLine.state != Ci.nsICommandLine.STATE_REMOTE_EXPLICIT
     ) {
       return;
+    }
+    // A jump list task: a new window or a new private window.
+    let wantsPrivate = cmdLine.handleFlag(PRIVATE_WINDOW_FLAG, false);
+    let wantsNew = cmdLine.handleFlag(NEW_WINDOW_FLAG, false);
+    if (wantsPrivate || wantsNew) {
+      let from = anyWindow();
+      if (from) {
+        cmdLine.preventDefault = true;
+        try {
+          if (wantsPrivate) {
+            from.Seijaku.openPrivateWindow();
+          } else {
+            from.Seijaku.openNewWindow();
+          }
+        } catch (e) {
+          console.error("Seijaku: opening a window from the taskbar", e);
+        }
+        return;
+      }
     }
     let win = mainWindow();
     let urls = urlsFromCommandLine(cmdLine);
@@ -187,4 +237,7 @@ export function register() {
   Services.catMan.addCategoryEntry("command-line-handler", "m-seijaku", CONTRACT, false, true);
 }
 
-export const SeijakuCommandLine = { register, urlsFromCommandLine, takeLaunchURLs, handler, CONTRACT };
+export const SeijakuCommandLine = {
+  register, urlsFromCommandLine, takeLaunchURLs, takeLaunchWindow, handler, CONTRACT,
+  NEW_WINDOW_FLAG, PRIVATE_WINDOW_FLAG,
+};

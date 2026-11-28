@@ -100,6 +100,17 @@ pref("browser.vpnPromo.enabled", false);
 pref("browser.preferences.moreFromMozilla", false);
 pref("toolkit.coverage.opt-out", true);
 pref("toolkit.coverage.endpoint.base", "");
+/* Mozilla's own updater and its Windows helper, the Mozilla
+   Maintenance Service, are not shipped (package.ps1 drops updater.exe,
+   maintenanceservice*.exe and the background update agent) and the
+   installer never installs the service: Seijaku updates itself from
+   GitHub. These say the same to the engine, so its update code never
+   looks for them. */
+pref("app.update.auto", false);
+pref("app.update.service.enabled", false);
+pref("app.update.background.enabled", false);
+pref("app.update.staging.enabled", false);
+pref("app.update.checkInstallTime", false);
 
 /* No password manager: Seijaku has no UI to save or fill logins, and
    the engine's login actor would otherwise try to offer a save prompt
