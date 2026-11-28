@@ -22,12 +22,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        rep: [1, 2]
+        rep: [1, 2, 3]
         variant:
           - { name: seijaku-base, browser: seijaku, prefs: '[]' }
-          - { name: suspend-inactive, browser: seijaku, prefs: '[["dom.suspend_inactive.enabled", true]]' }
-          - { name: bg-budget, browser: seijaku, prefs: '[["dom.timeout.background_budget_regeneration_rate", 200], ["dom.timeout.background_throttling_max_budget", 10], ["dom.timeout.throttling_delay", 5000]]' }
-          - { name: combo, browser: seijaku, prefs: '[["dom.suspend_inactive.enabled", true], ["dom.ipc.processCount.webIsolated", 1], ["image.mem.surfacecache.max_size_kb", 262144], ["network.predictor.enabled", false], ["network.prefetch-next", false], ["network.dns.disablePrefetch", true], ["network.http.speculative-parallel-limit", 0]]' }
+          - { name: autoplay-off, browser: seijaku, prefs: '[["media.autoplay.default", 5]]' }
           - { name: ungoogled-chromium, browser: chromium, prefs: '[]' }
     steps:
       - uses: actions/checkout@v4

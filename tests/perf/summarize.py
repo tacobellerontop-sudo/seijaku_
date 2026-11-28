@@ -67,6 +67,12 @@ def main(folder):
                 print()
     for variant, rs in runs.items():
         for r in rs:
+            for m in r.get("media") or []:
+                print(f"- {variant} playing media: {m['tab']} {'(on screen)' if m['selected'] else ''}: " +
+                      ", ".join(f"{p['frame']} {p['tag']} {p['size']} {'muted' if p['muted'] else 'sound'} t={p['time']}" for p in m["playing"]))
+    print()
+    for variant, rs in runs.items():
+        for r in rs:
             if r.get("errors"):
                 print(f"- {variant}: " + "; ".join(r["errors"])[:600])
 

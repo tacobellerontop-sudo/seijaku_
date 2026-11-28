@@ -335,13 +335,14 @@ def main():
         "speedometer": results.get("speedometer"),
         "pages": results.get("pages"),
         "errors": results.get("errors"),
+        "media": results.get("media"),
         "idle_processes": (results.get("idleProcesses") or [])[:15],
         "phases": sampler.summary(),
         "samples": sampler.samples,
     }
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump(out, f, indent=1)
-    print(json.dumps({k: out[k] for k in ("variant", "speedometer", "pages", "errors", "phases", "idle_processes")}, indent=1))
+    print(json.dumps({k: out[k] for k in ("variant", "speedometer", "pages", "errors", "phases", "idle_processes", "media")}, indent=1))
 
 
 if __name__ == "__main__":

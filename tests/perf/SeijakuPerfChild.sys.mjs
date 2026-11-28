@@ -15,6 +15,16 @@ export class SeijakuPerfChild extends JSWindowActorChild {
         score: String(doc.querySelector("#result-number")?.textContent || ""),
       };
     }
+    if (msg.name == "media") {
+      return Array.from(doc.querySelectorAll("video, audio"), m => ({
+        frame: String(doc.location.host),
+        tag: m.localName,
+        paused: m.paused,
+        muted: m.muted || m.volume == 0,
+        size: m.localName == "video" ? `${m.videoWidth}x${m.videoHeight}` : "",
+        time: Math.round(m.currentTime),
+      }));
+    }
     return null;
   }
 }

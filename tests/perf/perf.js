@@ -27,6 +27,7 @@
       child: { esModuleURI: "resource://seijaku/SeijakuPerfChild.sys.mjs" },
       matches: ["http://*/*", "https://*/*"],
       messageManagerGroups: ["browsers"],
+      allFrames: true,
       safeForUntrustedWebProcess: true,
     });
   } catch (e) {}
@@ -105,6 +106,20 @@
     results.idleProcesses = after
       .map(p => ({ ...p, cpuMs: Math.round(p.cpuMs - (before.find(b => b.pid == p.pid)?.cpuMs ?? 0)) }))
       .sort((a, b) => b.cpuMs - a.cpuMs);
+    // Which pages still have media elements playing (frames included).
+    results.media = [];
+    for (let tab of Seijaku.tabs) {
+      let playing = [];
+      for (let bc of tab.browser?.browsingContext?.getAllBrowsingContextsInSubtree() || []) {
+        try {
+          let list = await bc.currentWindowGlobal.getActor("SeijakuPerf").sendQuery("media");
+          playing.push(...list.filter(m => !m.paused));
+        } catch (e) {}
+      }
+      if (playing.length) {
+        results.media.push({ tab: tab.url, selected: tab === Seijaku.selected, playing });
+      }
+    }
     await phase("done");
     await save();
   }
