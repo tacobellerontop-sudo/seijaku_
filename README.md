@@ -59,8 +59,10 @@ Seijaku leaves out is everything around it that you didn't ask for.
 - **Tabs** that you can drag to reorder, pin, mute, put to sleep, and
   reopen after closing (Ctrl+Shift+T). Site icons beside each name.
 - **Bookmarks and history**, with import, folders and search.
-- **Private windows** (Ctrl+Shift+N, or the mask on the strip) that
-  keep no history and forget their cookies when you close them.
+- **More windows** (Ctrl+N) and **private windows** (Ctrl+Shift+N, or
+  the mask on the strip) that keep no history and forget their cookies
+  when you close them. Both are also on the right-click menus and on
+  Seijaku's taskbar button (right-click it).
 - **A RAM and CPU limiter** (Settings > Performance, off until you turn
   it on) that sleeps and slows background tabs to keep Seijaku under
   the limits you pick.
@@ -100,6 +102,7 @@ Requires 64-bit Windows 10 or 11.
 | `Ctrl+K` | Command palette |
 | `Ctrl+W` | Close tab (or double-click it) |
 | `Ctrl+Shift+T` | Reopen a closed tab |
+| `Ctrl+N` | New window |
 | `Ctrl+Shift+N` | Private window |
 | `Ctrl+D` | Bookmark this page |
 | `Ctrl+Shift+H` | Hide or show the tab strip |

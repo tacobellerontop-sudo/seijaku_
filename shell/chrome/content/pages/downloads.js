@@ -2,9 +2,10 @@
    shell's stored history (see seijaku.js: the engine list in this
    shell is session-only, so finished downloads are recorded in
    seijaku-data.json and merged here), polled so progress moves while
-   the page is open. Remove takes a download off this list only — it
+   the page is open. Remove takes one download off this list only — it
    never deletes the finished file (for unfinished entries it also
-   drops the partial file). Speed and time left come from the change
+   drops the partial file); Delete file removes the file from disk as
+   well, like Firefox's Delete. Speed and time left come from the change
    in bytes between polls, page-side. */
 
 "use strict";
@@ -147,10 +148,17 @@ function render() {
     metaEls.set(dl.key, meta);
     main.append(name, meta);
     row.append(main);
-    let act = (label, action) => {
+    let act = (label, action, title) => {
       let button = document.createElement("button");
       button.textContent = label;
-      button.addEventListener("click", () => shell.downloadAction(dl.key, action));
+      button.dataset.action = action;
+      if (title) {
+        button.title = title;
+      }
+      button.addEventListener("click", () => {
+        shell.downloadAction(dl.key, action);
+        render();
+      });
       row.append(button);
     };
     if (dl.state == "downloading") {
@@ -166,10 +174,10 @@ function render() {
         act("Restart", "retry");
       }
       act("Cancel", "cancel");
-      act("Remove", "remove");
+      act("Remove", "remove", "Take it off this list");
     } else if (dl.state == "failed" || dl.state == "cancelled") {
       act("Retry", "retry");
-      act("Remove", "remove");
+      act("Remove", "remove", "Take it off this list");
     } else if (dl.state == "finished") {
       act("Open", "open");
       act("Show in folder", "reveal");
@@ -178,7 +186,8 @@ function render() {
       if (dl.stored) {
         act("Retry", "retry");
       }
-      act("Remove", "remove");
+      act("Remove", "remove", "Take it off this list; the file stays");
+      act("Delete file", "delete", "Delete the file from disk and take it off this list");
     }
     list.append(row);
   }

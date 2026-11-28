@@ -14,6 +14,7 @@ const { E10SUtils } = ChromeUtils.importESModule(
 const Theme = ChromeUtils.importESModule("resource://seijaku/Theme.sys.mjs");
 const Widevine = ChromeUtils.importESModule("resource://seijaku/Widevine.sys.mjs");
 const { Limiter } = ChromeUtils.importESModule("resource://seijaku/Limiter.sys.mjs");
+const { JumpList } = ChromeUtils.importESModule("resource://seijaku/JumpList.sys.mjs");
 
 // The engine's own page actors (Select, Finder, UAWidgets, AudioPlayback,
 // AutoScroll and the rest) are registered by whoever imports this
@@ -128,7 +129,7 @@ const SESSION_FILE = "seijaku-session.json";
 const DATA_FILE = "seijaku-data.json";
 const HISTORY_LIMIT = 1000;
 const MESSAGE_MS = 4000;
-const SEIJAKU_VERSION = "1.0.11";
+const SEIJAKU_VERSION = "1.0.12";
 const UPDATE_REPO = "tacobellerontop-sudo/seijaku_";
 const UPDATE_CHECK_MS = 24 * 60 * 60 * 1000;
 // Session and data writes are batched: a page load reports its
@@ -383,6 +384,7 @@ var Seijaku = {
       });
     } catch (e) { /* a System theme just won't follow live */ }
     Services.prefs.addObserver(PREF, this);
+    Services.obs.addObserver(this, "quit-application-granted");
     this.initStrip();
     this.applyStripButtons();
     this.applyTabsPosition();
@@ -448,6 +450,13 @@ var Seijaku = {
       // No restored session, no launched link: a private window
       // starts clean, on the URL it was opened with or the home page.
       this.openTab(this._privateURL || this.homepage());
+    } else if (this.isExtraWindow) {
+      // Its tabs from the saved session, or the address it was opened
+      // with, or the home page.
+      if (!this._restoreTabs || !this.restoreTabs(this._restoreTabs)) {
+        this.openTab(this._newWindowURL || this.homepage());
+      }
+      this._restoreTabs = null;
     } else {
       // A launched link beats the home page: it opens as the first tab
       // on a cold start, or as a new tab after a restored session.
@@ -495,7 +504,13 @@ var Seijaku = {
         console.error("Seijaku: starting the limiter", e);
       }
     }
-    if (!this.isPrivate && !this.isPopup) {
+    if (!this.isPrivate && !this.isPopup && !this.isExtraWindow) {
+      // The taskbar's jump list: New window, New private window.
+      JumpList.start();
+      // The jump list's "New private window" when Seijaku wasn't running.
+      if (SeijakuCommandLine.takeLaunchWindow() == "private") {
+        this.openPrivateWindow();
+      }
       this.cleanUpOldUpdates();
       this.maybeCheckForUpdates();
     }
@@ -513,6 +528,14 @@ var Seijaku = {
       parsed = text ? JSON.parse(text) : null;
     } catch (e) { /* an ordinary window */ }
     this.isPopup = !!parsed?.popup;
+    // A second ordinary window (New window, Ctrl+N, the taskbar's jump
+    // list, or a saved session's other windows): it shares the first
+    // window's store and session file instead of restoring them.
+    if (parsed?.newWindow && !parsed.private) {
+      this.isExtraWindow = true;
+      this._newWindowURL = parsed.url || null;
+      this._restoreTabs = parsed.restore || null;
+    }
     try {
       let { PrivateBrowsingUtils } = ChromeUtils.importESModule(
         "resource://gre/modules/PrivateBrowsingUtils.sys.mjs"
@@ -833,6 +856,21 @@ var Seijaku = {
   },
 
   observe(subject, topic, data) {
+    if (topic == "quit-application-granted") {
+      // Quitting closes the windows one by one; the session is
+      // written now, while all of them are still open, and not again.
+      this._quitting = true;
+      let written = false;
+      for (let win of Services.wm.getEnumerator("seijaku:main")) {
+        written ||= win != window && !!win.Seijaku?._quitSessionWritten;
+      }
+      if (!written && !this.isPrivate && !this.isPopup && this.tabs.length) {
+        this._quitSessionWritten = true;
+        this._sessionDirty = true;
+        this.flushSession();
+      }
+      return;
+    }
     if (topic == "nsPref:changed" && data.startsWith(PREF)) {
       if (data == PREF + "theme" || data.startsWith(PREF + "theme.")) {
         this.applyTheme();
@@ -1161,21 +1199,29 @@ var Seijaku = {
     }
   },
 
-  /** The window whose store this one uses. A private window shares
-      the main window's live store (bookmarks are shared, the way
-      Firefox does it) instead of loading a copy of its own: two
-      copies of one file would each overwrite the other's changes. */
+  /** The window whose store this one uses: the oldest ordinary
+      window that has its store loaded. Every other window — private,
+      popup, or another ordinary one (Ctrl+N) — shares that window's
+      live store instead of loading a copy of its own: two copies of
+      one file would each overwrite the other's changes. Bookmarks are
+      shared with private windows, the way Firefox does it. Everyone
+      picks the same window, so saveData's hand-over can't go round in
+      a circle; when that window closes, the next oldest takes over. */
   dataOwner() {
-    if (this.isPrivate || this.isPopup) {
-      try {
-        for (let win of Services.wm.getEnumerator("seijaku:main")) {
-          let other = win.Seijaku;
-          if (win != window && !win.closed && other && !other.isPrivate && !other.isPopup && other._dataLoaded) {
-            return other;
-          }
+    try {
+      for (let win of Services.wm.getEnumerator("seijaku:main")) {
+        let other = win.Seijaku;
+        if (!other || other.isPrivate || other.isPopup) {
+          continue;
         }
-      } catch (e) { /* fall back to this window's own copy */ }
-    }
+        if (other === this) {
+          return this;
+        }
+        if (!win.closed && !other._closing && other._dataLoaded) {
+          return other;
+        }
+      }
+    } catch (e) { /* fall back to this window's own copy */ }
     return this;
   },
 
@@ -1621,9 +1667,9 @@ var Seijaku = {
 
   async importBookmarksFromFile() {
     let picker = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
-    picker.init(window, "Import bookmarks", Ci.nsIFilePicker.modeOpen);
+    this.pickerInit(picker, "Import bookmarks", Ci.nsIFilePicker.modeOpen);
     picker.appendFilter("Bookmark files (*.html, *.json)", "*.html; *.json");
-    let result = await picker.open();
+    let result = await this.showPicker(picker);
     if (result != Ci.nsIFilePicker.returnOK || !picker.file) {
       throw new Error("Import cancelled — no file chosen");
     }
@@ -1778,19 +1824,11 @@ var Seijaku = {
     }
     if (what.downloads) {
       try {
-        for (let entry of this._downloads ?? []) {
-          try {
-            entry.dl?.remove();
-          } catch (e) { /* one download staying listed is fine */ }
-        }
-        this._downloads = [];
-        // The stored history is part of "downloads" too; files on
-        // disk are untouched, as before.
-        if (this._data?.downloadsHistory) {
-          this._data.downloadsHistory = [];
-          this.saveData();
-        }
-        this.updateDownloadsButton();
+        // Finished, failed and cancelled downloads leave the list
+        // (Firefox's sanitizer: removeFinished); one still running
+        // keeps going. The stored history is part of "downloads" too;
+        // files on disk are untouched, as before.
+        this.clearFinishedDownloads();
         done.push("downloads");
       } catch (e) { skipped.push("downloads"); }
     }
@@ -2328,6 +2366,9 @@ var Seijaku = {
             label: "Open link in new tab",
             run: () => this.openRelatedTab(link, { ...fromPage, referrerInfo: data.linkReferrerInfo, background: true }),
           });
+          if (!this.isPrivate) {
+            items.push({ label: "Open link in new window", run: () => this.openNewWindow(link) });
+          }
           if (!this.isPrivate && /^https?:/i.test(link)) {
             items.push({ label: "Open link in private window", run: () => this.openPrivateWindow(link) });
           }
@@ -2435,6 +2476,7 @@ var Seijaku = {
     } catch (e) { /* unknown */ }
     this.openMenu([
       { label: "New tab", run: () => this.newTab() },
+      ...this.windowMenuItems(),
       "-",
       { label: "Reload tab", run: () => (tab.browser ? tab.browser.reload() : this.selectTab(tab)) },
       { label: "Duplicate tab", run: () => this.duplicateTab(tab) },
@@ -2454,6 +2496,9 @@ var Seijaku = {
   showStripMenu(x, y) {
     let shown = this.shownStripButtons();
     this.openMenu([
+      { label: "New tab", run: () => this.newTab() },
+      ...this.windowMenuItems(),
+      "-",
       ...STRIP_BUTTONS.map(b => ({
         label: b.label,
         checked: shown.has(b.key),
@@ -2462,6 +2507,18 @@ var Seijaku = {
       "-",
       { label: "Strip settings…", run: () => this.openPage("settings", "strip") },
     ], x, y);
+  },
+
+  /** New window and New private window, for the right-click menus.
+      An extension's popup window opens neither. */
+  windowMenuItems() {
+    if (this.isPopup) {
+      return [];
+    }
+    return [
+      { label: "New window", run: () => this.openNewWindow() },
+      { label: "New private window", run: () => this.openPrivateWindow() },
+    ];
   },
 
   /** A copy of the tab beside it: the same address, a fresh page. */
@@ -2605,12 +2662,21 @@ var Seijaku = {
   // the site sends it (its HTML, a PDF, an image), not a snapshot of
   // everything it loaded.
 
+  /** nsIFilePicker.init takes the window's BrowsingContext (a Window
+      throws "could not convert"), as Firefox's front end passes it. */
   pickerInit(picker, title, mode) {
-    try {
-      picker.init(window.browsingContext, title, mode);
-    } catch (e) {
-      picker.init(window, title, mode);
-    }
+    picker.init(window.browsingContext, title, mode);
+  },
+
+  /** Shows a file picker and resolves with its result code. The
+      engine's open() is not Promise-based: it takes a callback
+      (nsIFilePickerShownCallback) and returns nothing, so an
+      `await picker.open()` threw before any dialog showed — that is
+      why Save as, the PDF viewer's Download/Save, bookmark import, the
+      download folder picker and extension-from-file all did nothing
+      on Windows. This is Firefox's own pattern (fp.open(rv => ...)). */
+  showPicker(picker) {
+    return new Promise(resolve => picker.open(rv => resolve(rv)));
   },
 
   /** A file name for an address: its last path part, made safe. */
@@ -2670,7 +2736,7 @@ var Seijaku = {
       picker.displayDirectory = this.downloadDir();
     } catch (e) { /* the picker's own folder */ }
     picker.appendFilters(Ci.nsIFilePicker.filterAll);
-    let result = await picker.open();
+    let result = await this.showPicker(picker);
     if (
       (result != Ci.nsIFilePicker.returnOK && result != Ci.nsIFilePicker.returnReplace) ||
       !picker.file
@@ -2822,6 +2888,7 @@ var Seijaku = {
     };
     return [
       { title: "New tab", run: () => this.newTab() },
+      { title: "New window", run: () => this.openNewWindow() },
       { title: "New private window", run: () => this.openPrivateWindow() },
       { title: "Open settings", run: () => this.openPage("settings") },
       { title: "Open bookmarks", run: () => this.openPage("bookmarks") },
@@ -3312,24 +3379,12 @@ var Seijaku = {
         } else if (action == "cancel") {
           // Cancel AND drop the partial data, so Cancel truly deletes
           // (plain cancel() alone would leave a .part file behind).
-          dl.cancel();
-          if (dl.removePartial) {
-            let done = dl.removePartial();
-            if (done && done.catch) {
-              done.catch(() => {});
-            }
-          }
+          dl.cancel().catch(() => {});
+          dl.removePartialData().catch(() => {});
         } else if (action == "remove") {
-          if (entry.state != "finished") {
-            // Clear away a partial file too, where one exists.
-            if (dl.removePartial) {
-              let done = dl.removePartial();
-              if (done && done.catch) {
-                done.catch(() => {});
-              }
-            }
-          }
-          dl.remove();
+          this.removeDownload(entry);
+        } else if (action == "delete") {
+          this.deleteDownloadFile(entry);
         } else if (action == "open") {
           // launch() rejects (rather than throwing) when the file is
           // gone, so a bare call would leave an unhandled rejection.
@@ -3360,8 +3415,9 @@ var Seijaku = {
     }
     try {
       if (action == "remove") {
-        this._data.downloadsHistory = this._data.downloadsHistory.filter(e => e.key != key);
-        this.saveData();
+        this.forgetStoredDownloads(e => e.key == key);
+      } else if (action == "delete") {
+        this.deleteDownloadFile({ path: rec.path, stored: true, key });
       } else if (action == "open") {
         this.launchFile(rec.path);
       } else if (action == "reveal") {
@@ -3408,7 +3464,11 @@ var Seijaku = {
       window alone. */
   noteDownloadFinished(entry) {
     try {
-      if (!this.isPrivate && this._data) {
+      // Every ordinary window watches the same engine list and shares
+      // one store, so the first window to hear of a finish records it.
+      let already = (this._data?.downloadsHistory ?? []).some(e =>
+        e.path == entry.path && Date.now() - (e.finishedAt || 0) < 10000);
+      if (!this.isPrivate && this._data && !already) {
         if (!Array.isArray(this._data.downloadsHistory)) {
           this._data.downloadsHistory = [];
         }
@@ -3464,56 +3524,76 @@ var Seijaku = {
   clearFinishedDownloads() {
     try {
       for (let entry of [...(this._downloads ?? [])]) {
-        if (entry.state == "downloading" || entry.state == "paused") {
-          continue;
+        if (entry.state != "downloading" && entry.state != "paused") {
+          this.removeDownload(entry, { keepStored: true });
         }
-        try {
-          if (entry.state != "finished" && entry.dl?.removePartial) {
-            let done = entry.dl.removePartial();
-            if (done && done.catch) {
-              done.catch(() => {});
-            }
-          }
-          entry.dl?.remove();
-        } catch (e) { /* one entry staying listed is fine */ }
       }
-      this._downloads = this._downloads.filter(
-        e => e.state == "downloading" || e.state == "paused"
-      );
-      if (this._data?.downloadsHistory) {
-        this._data.downloadsHistory = [];
-        this.saveData();
-      }
+      this.forgetStoredDownloads(() => true);
     } catch (e) { /* clearing is a nicety, never fatal */ }
     this.updateDownloadsButton();
   },
 
   /** Clear everything: downloading entries are cancelled (and their
-      partial data dropped) before removal, paused entries have their
-      partial data dropped too, then every entry is removed. */
+      partial data dropped) before removal, then every entry goes. */
   clearAllDownloads() {
     try {
       for (let entry of [...(this._downloads ?? [])]) {
-        try {
-          if (entry.state == "downloading") {
-            entry.dl?.cancel();
-          }
-          if (entry.dl?.removePartial) {
-            let done = entry.dl.removePartial();
-            if (done && done.catch) {
-              done.catch(() => {});
-            }
-          }
-          entry.dl?.remove();
-        } catch (e) { /* one entry staying listed is fine */ }
+        this.removeDownload(entry, { keepStored: true });
       }
-      this._downloads = [];
-      if (this._data?.downloadsHistory) {
-        this._data.downloadsHistory = [];
-        this.saveData();
-      }
+      this.forgetStoredDownloads(() => true);
     } catch (e) { /* clearing is a nicety, never fatal */ }
     this.updateDownloadsButton();
+  },
+
+  /** Takes one download off the list, Firefox's way
+      (DownloadsCommon.removeAndFinalizeDownload): out of the engine's
+      list, then finalize(true), which stops it if it still runs and
+      drops any partial file. The finished file itself stays on disk.
+      Before 1.0.12 this called dl.remove(), which Download doesn't
+      have, so one entry could never be removed (only Clear all
+      worked). The stored history record for the same file goes too,
+      or it would take the live entry's place on the page. */
+  removeDownload(entry, { keepStored = false } = {}) {
+    let dl = entry?.dl;
+    if (dl) {
+      this._downloadsList?.remove(dl).catch(() => {});
+      dl.finalize(true).catch(() => {});
+    }
+    this._downloads = (this._downloads ?? []).filter(e => e !== entry);
+    if (!keepStored && entry?.path) {
+      this.forgetStoredDownloads(e => e.path == entry.path);
+    }
+    this.updateDownloadsButton();
+  },
+
+  /** Drops stored history records that match. */
+  forgetStoredDownloads(match) {
+    let history = this._data?.downloadsHistory;
+    if (!Array.isArray(history)) {
+      return;
+    }
+    let kept = history.filter(e => !match(e));
+    if (kept.length != history.length) {
+      this._data.downloadsHistory = kept;
+      this.saveData();
+    }
+  },
+
+  /** Deletes the downloaded file from disk and takes it off the list:
+      Firefox's "Delete" (DownloadsCommon.deleteDownloadFiles), which
+      uses Download.manuallyRemoveData for a live entry. */
+  async deleteDownloadFile(entry) {
+    try {
+      if (entry.dl) {
+        await entry.dl.manuallyRemoveData();
+      } else if (entry.path) {
+        await IOUtils.remove(entry.path, { ignoreAbsent: true });
+      }
+      this.removeDownload(entry);
+      this.showMessage(`Deleted ${entry.name || entry.path.split(/[\\/]/).pop() || "the file"}`);
+    } catch (e) {
+      this.showMessage(`Couldn't delete the file: ${e.message}`, "error");
+    }
   },
 
   /** Apply the Settings download prefs to the engine's own prefs, so
@@ -3543,8 +3623,8 @@ var Seijaku = {
   async pickDownloadFolder() {
     try {
       let fp = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
-      fp.init(window, "Choose a download folder", Ci.nsIFilePicker.modeGetFolder);
-      let rv = await fp.open();
+      this.pickerInit(fp, "Choose a download folder", Ci.nsIFilePicker.modeGetFolder);
+      let rv = await this.showPicker(fp);
       if (rv == Ci.nsIFilePicker.returnOK && fp.file) {
         return fp.file.path;
       }
@@ -4298,7 +4378,9 @@ var Seijaku = {
     let index = this.tabs.indexOf(tab);
     if (this.tabs.length == 1) {
       // Closing the last tab closes the window; the session keeps
-      // that tab, so the next start brings it back as before.
+      // that tab, so the next start brings it back as before — unless
+      // other windows stay open, which then are the session.
+      this._closing = true;
       this.saveSession();
       this.flushSession();
     }
@@ -4632,11 +4714,38 @@ var Seijaku = {
     }
   },
 
-  sessionData() {
+  /** This window's part of the session. */
+  windowSession() {
     return {
       selected: this.tabs.indexOf(this.selected),
       tabs: this.tabs.map(t => ({ url: t.url, title: t.title, pinned: !!t.pinned, icon: t.icon || undefined })),
     };
+  },
+
+  /** The session file: the first ordinary window's tabs at the top
+      (the shape every version has read), and any other ordinary
+      windows under "windows". Any window writes the whole thing. A
+      window that is closing drops out, unless it is the last one:
+      the next start brings that one back, as before. When the app
+      quits, every window is written once, before any of them close
+      (see the quit-application-granted observer in init). */
+  sessionData() {
+    let windows = [];
+    try {
+      for (let win of Services.wm.getEnumerator("seijaku:main")) {
+        let other = win.Seijaku;
+        if (win.closed || !other || other.isPrivate || other.isPopup || !other.tabs?.length) {
+          continue;
+        }
+        windows.push(other);
+      }
+    } catch (e) { /* this window alone */ }
+    if (!windows.includes(this) && this.tabs.length) {
+      windows.push(this);
+    }
+    let open = windows.filter(w => !w._closing);
+    let [first = this.windowSession(), ...rest] = (open.length ? open : windows).map(w => w.windowSession());
+    return { ...first, windows: rest };
   },
 
   /** Marks the session for writing; see flushSession. */
@@ -4657,13 +4766,34 @@ var Seijaku = {
     clearTimeout(this._sessionTimer);
     this._sessionTimer = null;
     let path = this.sessionPath();
-    if (!path || !this._sessionDirty || this.isPrivate) {
+    if (!path || !this._sessionDirty || this.isPrivate || this.isPopup) {
       return;
     }
     this._sessionDirty = false;
     IOUtils.writeJSON(path, this.sessionData(), { tmpPath: path + ".tmp" }).catch(e =>
       console.error("Seijaku: saving session", e)
     );
+  },
+
+  /** Opens saved tabs in this window, asleep but the selected one.
+      False when there were none. */
+  restoreTabs(data) {
+    let tabs = Array.isArray(data?.tabs) ? data.tabs.filter(t => t && typeof t.url == "string") : [];
+    if (!tabs.length) {
+      return false;
+    }
+    for (let t of tabs) {
+      let tab = this.openTab(t.url, { asleep: true, title: t.title, background: true, pinned: !!t.pinned });
+      if (t.icon && this.iconsEnabled()) {
+        tab.setIcon(t.icon);
+      }
+    }
+    // Restored pinned tabs sit first, the way they were saved.
+    this.orderTabs();
+    // Only the selected tab loads now; the rest wake when clicked.
+    let selected = this.tabs[Math.max(0, Math.min(data.selected ?? 0, this.tabs.length - 1))];
+    this.selectTab(selected);
+    return true;
   },
 
   restoreSession() {
@@ -4677,21 +4807,15 @@ var Seijaku = {
     }
     return IOUtils.readJSON(path)
       .then(data => {
-        let tabs = data?.tabs ?? [];
-        if (!tabs.length) {
+        if (!this.restoreTabs(data)) {
           return false;
         }
-        for (let t of tabs) {
-          let tab = this.openTab(t.url, { asleep: true, title: t.title, background: true, pinned: !!t.pinned });
-          if (t.icon && this.iconsEnabled()) {
-            tab.setIcon(t.icon);
+        // The other windows open as they were (their own tabs asleep).
+        for (let other of Array.isArray(data.windows) ? data.windows : []) {
+          if (other?.tabs?.length) {
+            this.openNewWindow(null, { tabs: other.tabs, selected: other.selected ?? 0 });
           }
         }
-        // Restored pinned tabs sit first, the way they were saved.
-        this.orderTabs();
-        // Only the selected tab loads now; the rest wake when clicked.
-        let selected = this.tabs[Math.max(0, Math.min(data.selected ?? 0, this.tabs.length - 1))];
-        this.selectTab(selected);
         return true;
       })
       .catch(() => false);
@@ -4740,6 +4864,20 @@ var Seijaku = {
       }
     }
     return found;
+  },
+
+  /** A new ordinary window (Ctrl+N, the menus, the taskbar's jump
+      list). It shares bookmarks, history and the session with the
+      others; restore is set when a saved session brings it back. */
+  openNewWindow(url, restore = null) {
+    try {
+      let arg = Cc["@mozilla.org/supports-string;1"].createInstance(Ci.nsISupportsString);
+      arg.data = JSON.stringify({ newWindow: true, url: url || null, restore });
+      return Services.ww.openWindow(null, window.location.href, "_blank", "chrome,all,dialog=no", arg);
+    } catch (e) {
+      this.showMessage("Couldn't open a new window", "error");
+      return null;
+    }
   },
 
   openPrivateWindow(url) {
@@ -5310,12 +5448,11 @@ var Seijaku = {
 
   async installExtensionFromFile() {
     // The manager page calls this; the picker runs here so the
-    // page never touches engine objects. The shipped engine's picker
-    // is Promise-based; a cancel just rejects quietly.
+    // page never touches engine objects; a cancel just rejects quietly.
     let picker = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
-    picker.init(window, "Install extension", Ci.nsIFilePicker.modeOpen);
+    this.pickerInit(picker, "Install extension", Ci.nsIFilePicker.modeOpen);
     picker.appendFilter("Firefox extensions (*.xpi)", "*.xpi");
-    let result = await picker.open();
+    let result = await this.showPicker(picker);
     if (result != Ci.nsIFilePicker.returnOK || !picker.file) {
       // Worded so the manager page's quiet-cancel heuristic (it
       // silences rejections mentioning cancel/abort) treats a
@@ -5609,10 +5746,19 @@ var Seijaku = {
       case "unload":
         clearInterval(this._sleepTimer);
         // Pending writes go out now; the engine finishes them before
-        // the process exits.
-        if (this.tabs.length) {
+        // the process exits. A window closed on its own leaves the
+        // session (sessionData skips it while others stay open); on
+        // quit the session was already written with every window.
+        this._closing = true;
+        if (this.tabs.length && !this._quitting) {
+          if (!this.isPrivate && !this.isPopup) {
+            this._sessionDirty = true;
+          }
           this.flushSession();
         }
+        try {
+          Services.obs.removeObserver(this, "quit-application-granted");
+        } catch (e) { /* never added */ }
         this.flushData();
         try {
           Services.prefs.removeObserver(PREF, this);
@@ -5640,6 +5786,7 @@ var Keys = {
     ["k", "accel", () => Seijaku.showPalette()],
     ["p", "accel,shift", () => Seijaku.togglePinCurrent()],
     ["n", "accel,shift", () => Seijaku.openPrivateWindow()],
+    ["n", "accel", () => Seijaku.openNewWindow()],
     ["s", "accel,shift", () => Seijaku.sleepCurrentTab()],
     ["r", "accel", () => Seijaku.selectedBrowser?.reload()],
     ["r", "accel,shift", () => Seijaku.hardReload()],

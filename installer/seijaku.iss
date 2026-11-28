@@ -100,6 +100,13 @@ Root: HKCU; Subkey: "Software\Classes\.html\OpenWithProgids"; ValueType: string;
 Root: HKCU; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueType: string; ValueName: "SeijakuPDF"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKCU; Subkey: "Software\Classes\Applications\seijaku.exe"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "Seijaku"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\Applications\seijaku.exe\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\seijaku.exe"" -osint -url ""%1"""
+; The taskbar jump list ("New window", "New private window"): the
+; engine files it under the AppUserModelID it reads from this key (its
+; name is fixed in the engine). Seijaku also writes it on start, for the
+; portable build; both go on uninstall.
+Root: HKCU; Subkey: "Software\Mozilla\Seijaku\TaskBarIDs"; ValueType: string; ValueName: "{app}"; ValueData: "Seijaku.Seijaku"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Mozilla\Seijaku"; Flags: uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Mozilla"; Flags: uninsdeletekeyifempty
 
 [Icons]
 ; IconFilename matters: the running browser is firefox.exe, whose

@@ -117,6 +117,84 @@
     });
   }
 
+  /** Stands in for the Windows file dialog the way Firefox's own tests
+      do (MockFilePicker): a component registered under the engine's
+      file picker contract, so the shell's real picker code runs —
+      init with the window's BrowsingContext, the name set but never
+      read back (reading it throws on Windows, so it throws here too),
+      and open() with a callback. answer is the path the "person"
+      picks, or null to cancel. Returns what each dialog was asked. */
+  function mockFilePicker(answer) {
+    const CONTRACT = "@mozilla.org/filepicker;1";
+    let registrar = Components.manager.QueryInterface(Ci.nsIComponentRegistrar);
+    let originalCID = registrar.contractIDToCID(CONTRACT);
+    let mockCID = Services.uuid.generateUUID();
+    let shown = [];
+    let factory = {
+      QueryInterface: ChromeUtils.generateQI(["nsIFactory"]),
+      createInstance(iid) {
+        let name = "";
+        let picker = {
+          QueryInterface: ChromeUtils.generateQI(["nsIFilePicker"]),
+          init(bc, title, mode) {
+            if (!(bc instanceof BrowsingContext)) {
+              throw new Error("init needs a BrowsingContext");
+            }
+            this.title = title;
+            this.mode = mode;
+          },
+          appendFilters() {},
+          appendFilter() {},
+          appendRawFilter() {},
+          get defaultString() {
+            throw Components.Exception("as on Windows", Cr.NS_ERROR_FAILURE);
+          },
+          set defaultString(value) {
+            name = value;
+          },
+          defaultExtension: "",
+          filterIndex: 0,
+          displayDirectory: null,
+          displaySpecialDirectory: "",
+          addToRecentDocs: false,
+          okButtonLabel: "",
+          get file() {
+            if (!answer) {
+              return null;
+            }
+            let f = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
+            f.initWithPath(answer);
+            return f;
+          },
+          get fileURL() {
+            return this.file ? Services.io.newFileURI(this.file) : null;
+          },
+          open(callback) {
+            if (!callback) {
+              throw new Error("open() without a callback");
+            }
+            shown.push({ title: this.title, mode: this.mode, name });
+            let rv = answer ? Ci.nsIFilePicker.returnOK : Ci.nsIFilePicker.returnCancel;
+            Services.tm.dispatchToMainThread(() =>
+              typeof callback == "function" ? callback(rv) : callback.done(rv));
+          },
+        };
+        return picker.QueryInterface(iid);
+      },
+    };
+    registrar.registerFactory(mockCID, "Seijaku smoke file picker", CONTRACT, factory);
+    return {
+      shown,
+      setAnswer(path) {
+        answer = path;
+      },
+      restore() {
+        registrar.unregisterFactory(mockCID, factory);
+        registrar.registerFactory(originalCID, "", CONTRACT, null);
+      },
+    };
+  }
+
   async function run() {
     await waitFor("the shell to start", () => Seijaku.tabs.length && Seijaku.dataReady());
 
@@ -432,11 +510,178 @@
 
     await bookmarkChecks(tab);
 
+    await downloadChecks();
+
+    await windowChecks();
+
     await privateChecks();
 
     await limiterChecks();
 
     await extensionChecks();
+  }
+
+  /* The downloads page: one entry comes off the list (the file
+     stays), Delete file removes the file too, and neither brings the
+     stored history record back in its place. */
+  async function downloadChecks() {
+    let dir = PathUtils.join(PathUtils.tempDir, "seijaku download test");
+    await IOUtils.makeDirectory(dir, { ignoreExisting: true });
+    async function download(name) {
+      let path = PathUtils.join(dir, name);
+      await Seijaku.startDownload({ url: BASE + "article.html" }, path);
+      let entry = await waitFor(`${name} to finish`, () =>
+        Seijaku.getDownloads().find(d => d.path == path && d.state == "finished" && !d.stored), 30000);
+      // Every finished download is also kept in the stored history.
+      await waitFor(`${name} in the stored history`, () =>
+        Seijaku._data.downloadsHistory.some(e => e.path == path));
+      return entry;
+    }
+    const listed = path => Seijaku.getDownloads().filter(d => d.path == path);
+
+    await check("one download can be removed from the list, and the file stays", async () => {
+      let entry = await download("keep.html");
+      let other = await download("other.html");
+      Seijaku.downloadAction(entry.key, "remove");
+      await waitFor("the entry to go", () => !listed(entry.path).length);
+      await sleep(500);
+      assert(!listed(entry.path).length, "it came back (the stored record took its place)");
+      assert(listed(other.path).length, "removing one removed another");
+      assert(await IOUtils.exists(entry.path), "Remove deleted the file");
+      let { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+      let all = await (await Downloads.getList(Downloads.PUBLIC)).getAll();
+      assert(!all.some(d => d.target.path == entry.path), "still in the engine's list");
+      return `${listed(other.path).length} other entry kept`;
+    });
+
+    await check("Delete file removes the download and its file", async () => {
+      let entry = await download("delete-me.html");
+      Seijaku.downloadAction(entry.key, "delete");
+      await waitFor("the file to go", async () => !(await IOUtils.exists(entry.path)));
+      await waitFor("the entry to go", () => !listed(entry.path).length);
+    });
+
+    await check("a stored history entry can be removed on its own", async () => {
+      let path = PathUtils.join(dir, "old.html");
+      Seijaku._data.downloadsHistory.unshift(
+        { key: "stored|a", name: "old.html", path, source: BASE, total: 1, finishedAt: 1 },
+        { key: "stored|b", name: "older.html", path: path + "2", source: BASE, total: 1, finishedAt: 1 },
+      );
+      Seijaku.downloadAction("stored|a", "remove");
+      assert(!listed(path).length, "the stored entry stayed");
+      assert(listed(path + "2").length, "the other stored entry went too");
+      Seijaku.downloadAction("stored|b", "remove");
+    });
+    await IOUtils.remove(dir, { recursive: true, ignoreAbsent: true });
+  }
+
+  /* New windows: Ctrl+N's window shares the store and joins the
+     session; the taskbar's jump list tasks and the right-click menus
+     open new and private windows; closing a window takes it out of the
+     session. */
+  async function windowChecks() {
+    const { SeijakuCommandLine } = ChromeUtils.importESModule("resource://seijaku/SeijakuCommandLine.sys.mjs");
+    const sessionFile = PathUtils.join(PathUtils.profileDir, "seijaku-session.json");
+    const newWindow = async (open, what) => {
+      let before = new Set(Services.wm.getEnumerator("seijaku:main"));
+      open();
+      return waitFor(what, () =>
+        [...Services.wm.getEnumerator("seijaku:main")].find(w => !before.has(w) && w.Seijaku?._initDone && w.Seijaku.selected), 30000);
+    };
+    const closeWindow = async win => {
+      win.close();
+      await waitFor("the window to close", () => win.closed);
+    };
+    const savedSession = async test => waitFor("the session file", async () => {
+      Seijaku.saveSession();
+      Seijaku.flushSession();
+      await sleep(300);
+      let data = await IOUtils.readJSON(sessionFile);
+      return test(data) ? data : null;
+    });
+
+    let win;
+    await check("Ctrl+N opens an ordinary window that shares bookmarks and the session", async () => {
+      win = await newWindow(() => Seijaku.openNewWindow(BASE + "links.html"), "the new window");
+      assert(!win.Seijaku.isPrivate, "the new window is private");
+      assert(win.Seijaku._data === Seijaku._data, "it keeps a second copy of the store");
+      await waitFor("its page", () => win.Seijaku.selected.browser?.currentURI?.spec == BASE + "links.html");
+      let data = await savedSession(d => d.windows?.some(w => w.tabs.some(t => t.url == BASE + "links.html")));
+      assert(data.tabs.some(t => t.url == Seijaku.selected.url) || data.tabs.length, "the first window left the session");
+      return `${1 + data.windows.length} windows in the session`;
+    });
+
+    await check("closing a window takes it out of the session", async () => {
+      await closeWindow(win);
+      let data = await savedSession(d => !(d.windows ?? []).length);
+      assert(data.tabs.length, "the first window's tabs went too");
+    });
+
+    await check("a saved session's other window comes back with its tabs", async () => {
+      let tabs = [
+        { url: BASE + "article.html", title: "one" },
+        { url: BASE + "links.html", title: "two" },
+      ];
+      let restored = await newWindow(() => Seijaku.openNewWindow(null, { tabs, selected: 1 }), "the restored window");
+      let urls = restored.Seijaku.tabs.map(t => t.url);
+      assert(urls.length == 2 && urls[0] == tabs[0].url && urls[1] == tabs[1].url, urls.join(", "));
+      assert(restored.Seijaku.selected == restored.Seijaku.tabs[1], "the wrong tab is selected");
+      assert(restored.Seijaku.tabs[0].asleep, "the background tab loaded at once");
+      await closeWindow(restored);
+      return urls.join(", ");
+    });
+
+    await check("the right-click menus offer New window and New private window", () => {
+      let labels = Seijaku.windowMenuItems().map(i => i.label);
+      assert(labels.includes("New window") && labels.includes("New private window"), labels.join(", "));
+      return labels.join(", ");
+    });
+
+    await check("the taskbar jump list's tasks open a new and a private window", async () => {
+      const { tasks } = ChromeUtils.importESModule("resource://seijaku/JumpList.sys.mjs");
+      let list = tasks();
+      assert(list.length == 2, `${list.length} tasks`);
+      assert(list.every(t => /seijaku\.exe$/i.test(t.path)), list.map(t => t.path).join(", "));
+      let iniPath = PathUtils.join(PathUtils.tempDir, "x", "application.ini");
+      let opened = [];
+      for (let task of list) {
+        let w = await newWindow(() => {
+          let cmd = Cu.createCommandLine(["-app", iniPath, ...task.arguments], null, Ci.nsICommandLine.STATE_REMOTE_AUTO);
+          Cc[SeijakuCommandLine.CONTRACT].getService(Ci.nsICommandLineHandler).handle(cmd);
+          assert(cmd.preventDefault, `${task.title}: left to the engine`);
+        }, `${task.title}'s window`);
+        opened.push(`${task.title}: ${w.Seijaku.isPrivate ? "private" : "ordinary"}`);
+        assert(w.Seijaku.isPrivate == /private/i.test(task.title), opened.at(-1));
+        await closeWindow(w);
+      }
+      return opened.join(", ");
+    });
+
+    await check("the jump list is written for Seijaku's taskbar button", async () => {
+      const { JumpList, APP_USER_MODEL_ID } = ChromeUtils.importESModule("resource://seijaku/JumpList.sys.mjs");
+      let state = await waitFor("the jump list", () => JumpList.state, 20000);
+      let key = Cc["@mozilla.org/windows-registry-key;1"].createInstance(Ci.nsIWindowsRegKey);
+      key.open(Ci.nsIWindowsRegKey.ROOT_KEY_CURRENT_USER, "Software\\Mozilla\\Seijaku\\TaskBarIDs", Ci.nsIWindowsRegKey.ACCESS_READ);
+      let dir = Services.dirsvc.get("XREExeF", Ci.nsIFile).parent.path;
+      let id = key.readStringValue(dir);
+      key.close();
+      assert(id == APP_USER_MODEL_ID, `taskbar id ${id}`);
+      assert(!/^failed/.test(state), state);
+      return `${state}; ${id}`;
+    });
+
+    await check("no Mozilla updater or Maintenance Service in the build", () => {
+      let dir = Services.dirsvc.get("XREExeF", Ci.nsIFile).parent;
+      let found = ["maintenanceservice.exe", "maintenanceservice_installer.exe", "updater.exe", "default-browser-agent.exe"]
+        .filter(name => {
+          let f = dir.clone();
+          f.append(name);
+          return f.exists();
+        });
+      assert(!found.length, found.join(", "));
+      assert(!Services.prefs.getBoolPref("app.update.service.enabled", true), "the engine is told to use the service");
+      return dir.path;
+    });
   }
 
   /* Private windows: the strip button shows, a link opens in a window
@@ -785,7 +1030,6 @@
        it does for a person. */
     let dir = PathUtils.join(PathUtils.tempDir, "seijaku save print test");
     await IOUtils.makeDirectory(dir, { ignoreExisting: true });
-    let pickSavePath = Seijaku.pickSavePath;
     let askPrintSettings = Seijaku.askPrintSettings;
     let printedTo = name => {
       let PSSVC = Cc["@mozilla.org/gfx/printsettings-service;1"].getService(Ci.nsIPrintSettingsService);
@@ -810,11 +1054,7 @@
     let printBrowsers = () => document.querySelectorAll("browser[seijaku-print]").length;
 
     await check("the PDF viewer's Download button saves the PDF", async () => {
-      let asked = [];
-      Seijaku.pickSavePath = async fileName => {
-        asked.push(fileName);
-        return PathUtils.join(dir, "saved.pdf");
-      };
+      let picker = mockFilePicker(PathUtils.join(dir, "saved.pdf"));
       let messages = [];
       let showMessage = Seijaku.showMessage;
       Seijaku.showMessage = (text, ...rest) => {
@@ -824,19 +1064,52 @@
       try {
         Seijaku.selectTab(pdf);
         // What the Download button (and Ctrl+S) does: the viewer builds
-        // the file and hands it to the window's saveURL.
+        // the file and hands it to the window's saveURL, which shows
+        // the save dialog (the stand-in above) and downloads to it.
         assert(Seijaku.pdfMessage(pdf, "PDFJS:Save"), "the tab isn't showing the PDF viewer");
-        await waitFor("the save dialog", () => asked.length || messages.length, 30000);
+        await waitFor("the save dialog", () => picker.shown.length || messages.length, 30000);
         assert(!messages.length, messages.join(" / "));
-        assert(/\.pdf$/i.test(asked[0]), `suggested name: ${asked[0]}`);
-        // The bug 1.0.11 fixed: reading the name back from the Windows
-        // dialog always throws there.
-        assert(!/\.defaultString(?!\s*=)/.test(String(Seijaku.pickSavePath) + String(Seijaku.saveURL) + String(pickSavePath)),
-          "the save dialog's name is read back");
-        return `${asked[0]}: ${await pdfFile(PathUtils.join(dir, "saved.pdf"), "the saved PDF")}`;
+        assert(/\.pdf$/i.test(picker.shown[0].name), `suggested name: ${picker.shown[0].name}`);
+        assert(picker.shown[0].mode == Ci.nsIFilePicker.modeSave, "not a save dialog");
+        return `${picker.shown[0].name}: ${await pdfFile(PathUtils.join(dir, "saved.pdf"), "the saved PDF")}`;
       } finally {
-        Seijaku.pickSavePath = pickSavePath;
+        picker.restore();
         Seijaku.showMessage = showMessage;
+      }
+    });
+
+    await check("Ctrl+S saves a web page through the save dialog", async () => {
+      let page = await openAndLoad("article.html");
+      let target = PathUtils.join(dir, "article.html");
+      let picker = mockFilePicker(target);
+      try {
+        Seijaku.savePage(page);
+        await waitFor("the save dialog", () => picker.shown.length, 15000);
+        let text = await waitFor("the saved page", async () => {
+          let t = await IOUtils.readUTF8(target);
+          return t.length > 50 ? t : null;
+        }, 30000);
+        assert(/<html/i.test(text), "the saved file isn't the page");
+        return `${picker.shown[0].name}, ${text.length} chars`;
+      } finally {
+        picker.restore();
+        Seijaku.closeTab(page);
+      }
+    });
+
+    await check("the other file dialogs open (download folder, cancel)", async () => {
+      let picker = mockFilePicker(dir);
+      try {
+        let folder = await Seijaku.pickDownloadFolder();
+        assert(folder == dir, `the folder picker gave "${folder}"`);
+        assert(picker.shown[0].mode == Ci.nsIFilePicker.modeGetFolder, "not a folder dialog");
+        // A cancelled save does nothing (and says nothing).
+        picker.setAnswer(null);
+        let path = await Seijaku.pickSavePath("x.pdf");
+        assert(path === null, `a cancel gave ${path}`);
+        return `${picker.shown.length} dialogs`;
+      } finally {
+        picker.restore();
       }
     });
 

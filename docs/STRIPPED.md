@@ -19,6 +19,17 @@ re-apply on every engine update.
 - No colour presets beyond ink and paper, no tab positions beyond top,
   no auto-hiding tab bar. One layout, tested once.
 
+- No Mozilla updater, no Mozilla Maintenance Service, no background
+  update agent, no crash reporter: the packager drops `updater.exe`,
+  `maintenanceservice.exe`, `maintenanceservice_installer.exe`,
+  `default-browser-agent.exe` and the crash helpers from the engine,
+  and the installer never installs a Windows service. Seijaku updates
+  itself from GitHub releases, run as you, with no service and no
+  permission prompt. The `app.update.*` prefs say the same to the
+  engine. (A "Mozilla Maintenance Service" in Settings > Apps comes
+  from an installed Firefox, not from Seijaku.) The smoke test checks
+  that none of these files are in the build.
+
 ## Turned off by pref
 
 - Telemetry and health reporting (`toolkit.telemetry.*`,
