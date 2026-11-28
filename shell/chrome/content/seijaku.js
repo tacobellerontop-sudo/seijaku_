@@ -3214,16 +3214,24 @@ var Seijaku = {
       this._downloadsList = list;
       this._downloads = [];
       this._downloadsReady = true;
+      // One key per download for its whole life. It used to be worked
+      // out from the path and start time each time, but a download
+      // added to the list before it starts (every Save as) has no
+      // start time yet, so its key changed under it: the entry never
+      // left "Downloading…" and the finish was never recorded.
+      let keys = new WeakMap();
+      let count = 0;
       let keyFor = dl => {
-        let path = "";
-        try {
-          path = dl.target?.path || "";
-        } catch (e) { /* key stays path-less */ }
-        let started = 0;
-        try {
-          started = dl.startTime?.getTime?.() ?? 0;
-        } catch (e) { /* key stays time-less */ }
-        return path + "|" + started;
+        let key = keys.get(dl);
+        if (!key) {
+          let path = "";
+          try {
+            path = dl.target?.path || "";
+          } catch (e) { /* key stays path-less */ }
+          key = `${path}|${Date.now()}|${++count}`;
+          keys.set(dl, key);
+        }
+        return key;
       };
       await list.addView({
         onDownloadAdded: dl => {

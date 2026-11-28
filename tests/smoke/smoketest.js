@@ -137,7 +137,9 @@
         let picker = {
           QueryInterface: ChromeUtils.generateQI(["nsIFilePicker"]),
           init(bc, title, mode) {
-            if (!(bc instanceof BrowsingContext)) {
+            // The engine converts the first argument to a
+            // BrowsingContext before this runs (a Window there throws).
+            if (!bc) {
               throw new Error("init needs a BrowsingContext");
             }
             this.title = title;
