@@ -104,6 +104,12 @@ static class Launcher
         }
         var info = new ProcessStartInfo(engine, line.ToString()) { UseShellExecute = false };
         info.EnvironmentVariables.Remove("SEIJAKU_OPEN");
+        // The jump list's "New private window" on a cold start: the
+        // first window opens the private one (SeijakuCommandLine's
+        // takeLaunchWindow). A running Seijaku gets the flag itself.
+        info.EnvironmentVariables.Remove("SEIJAKU_WINDOW");
+        if (Array.FindIndex(args, a => IsFlag(a, "seijaku-private-window")) >= 0)
+            info.EnvironmentVariables["SEIJAKU_WINDOW"] = "private";
         if (open != null) info.EnvironmentVariables["SEIJAKU_OPEN"] = open;
         using (var p = Process.Start(info))
         {
