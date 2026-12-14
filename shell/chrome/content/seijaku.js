@@ -144,7 +144,7 @@ const SESSION_FILE = "seijaku-session.json";
 const DATA_FILE = "seijaku-data.json";
 const HISTORY_LIMIT = 1000;
 const MESSAGE_MS = 4000;
-const SEIJAKU_VERSION = "1.0.13";
+const SEIJAKU_VERSION = "1.0.14";
 const UPDATE_REPO = "tacobellerontop-sudo/seijaku_";
 const UPDATE_CHECK_MS = 24 * 60 * 60 * 1000;
 // Session and data writes are batched: a page load reports its
@@ -277,6 +277,12 @@ class Tab {
   // browser, and "pending" for a tab that has no page loaded.
   get linkedBrowser() {
     return this.browser;
+  }
+
+  // Whether this is its window's current tab (the engine's pageAction
+  // code asks).
+  get selected() {
+    return Seijaku.selected === this;
   }
 
   getAttribute(name) {

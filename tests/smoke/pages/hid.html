@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>hid:waiting</title>
+<p>WebHID check: the title reports what navigator.hid looks like.</p>
+<script>
+  // The WebHID add-on adds navigator.hid from a content script at
+  // document_start; give it a moment, then report. getDevices() needs the
+  // add-on's helper program, which the test machine doesn't have, so its
+  // answer is only reported, never required.
+  setTimeout(async () => {
+    let hid = navigator.hid;
+    let shape = `${typeof hid}:${typeof hid?.requestDevice}:${typeof hid?.getDevices}`;
+    let devices = "none";
+    if (hid?.getDevices) {
+      devices = await Promise.race([
+        hid.getDevices().then(list => `devices ${list.length}`, e => `getDevices ${e.name}`),
+        new Promise(resolve => setTimeout(() => resolve("getDevices pending"), 5000)),
+      ]);
+    }
+    document.title = `hid:${shape}:${devices}`;
+  }, 1500);
+</script>

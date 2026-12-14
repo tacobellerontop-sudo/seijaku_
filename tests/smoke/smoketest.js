@@ -1285,6 +1285,25 @@
       return title;
     });
 
+    await check("an extension's page action shows only on its tab, and opens its popup", async () => {
+      const PAGE_BUTTON = "ext-page-smoke-test_seijaku_browser";
+      let button = await waitFor("the page action button", () => document.getElementById(PAGE_BUTTON));
+      Seijaku.selectTab(target);
+      await waitFor("the page action on its tab", () => !button.hidden);
+      assert(button.title == "Smoke page here", `title ${button.title}`);
+      let other = await openAndLoad("article.html");
+      await waitFor("the page action to hide on another tab", () => button.hidden);
+      Seijaku.closeTab(other);
+      Seijaku.selectTab(target);
+      await waitFor("the page action back on its tab", () => !button.hidden);
+      button.click();
+      let popup = await waitFor("the popup page", () => popupBrowser()?.contentTitle?.startsWith("popup:") && popupBrowser(), 20000);
+      let title = popup.contentTitle;
+      await closePopup();
+      assert(title == "popup:ok", title);
+      return title;
+    });
+
     await check("addons.mozilla.org is allowed to install extensions", () => {
       let amo = Services.scriptSecurityManager.createContentPrincipalFromOrigin("https://addons.mozilla.org");
       assert(
@@ -1361,6 +1380,43 @@
       let size = `${popup.style.width} × ${popup.style.height}`;
       await closePopup();
       return size;
+    });
+
+    // WebHID: Firefox's engine has none, so Seijaku relies on the WebHID
+    // add-on (OpenPolyfill), which needs a page action and runs a
+    // navigator.hid polyfill in the page. Its helper program (which talks
+    // to the devices) isn't on the test machine.
+    await check("the WebHID add-on installs from addons.mozilla.org", async () => {
+      let amo = Seijaku.openTab("https://addons.mozilla.org/en-US/firefox/addon/webhid/");
+      await waitFor(
+        "addons.mozilla.org to load",
+        () => amo.browser?.currentURI?.host == "addons.mozilla.org" && !amo.el.hasAttribute("busy"),
+        60000
+      );
+      let { id } = await AddonManager.webAPI.createInstall(amo.browser, {
+        url: "https://addons.mozilla.org/firefox/downloads/latest/webhid/latest.xpi",
+        triggeringPrincipal: amo.browser.contentPrincipal,
+        sourceHost: "addons.mozilla.org",
+        sourceURL: amo.browser.currentURI.spec,
+      });
+      let done = AddonManager.webAPI.addonInstallDoInstall(amo.browser, id);
+      done.catch(() => {});
+      let prompt = await waitFor("the permission prompt", () => Seijaku._extPrompts?.[0], 120000);
+      assert(/WebHID/i.test(prompt.title), prompt.title);
+      Seijaku.answerExtensionPrompt(true);
+      await done;
+      let addon = await AddonManager.getAddonByID("webhid@k4zoku.dev");
+      assert(addon?.isActive, "the WebHID add-on is not active");
+      Seijaku.closeTab(amo);
+      return `${addon.version}; prompt listed ${prompt.lines.length} permissions`;
+    });
+
+    await check("pages see navigator.hid with the WebHID add-on", async () => {
+      let page = await openAndLoad("hid.html");
+      let title = await waitFor("the page's report", () => page.title?.startsWith("hid:") && page.title != "hid:waiting" && page.title, 30000);
+      Seijaku.closeTab(page);
+      assert(title.startsWith("hid:object:function:function"), title);
+      return title;
     });
   }
 

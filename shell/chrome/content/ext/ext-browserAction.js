@@ -2,10 +2,11 @@
    icon, badge and popup. The per-tab state (icon, title, badge, popup,
    enabled) is the engine's own BrowserActionBase; this file only draws
    it into #ext-buttons of every Seijaku window and opens the popup in
-   #ext-popup-panel. Modelled on Firefox's ext-browserAction.js and
-   ExtensionPopups.sys.mjs and GeckoView's ext-browserAction.js (Mozilla
-   Public License 2.0). The popup's <browser> exists only while the popup
-   is open, so a closed popup costs nothing. */
+   #ext-popup-panel (SeijakuPopup, in ext-seijaku.js). Modelled on
+   Firefox's ext-browserAction.js and ExtensionPopups.sys.mjs and
+   GeckoView's ext-browserAction.js (Mozilla Public License 2.0). The
+   popup's <browser> exists only while the popup is open, so a closed
+   popup costs nothing. */
 
 "use strict";
 
@@ -27,135 +28,6 @@ function seijakuBadgeColor(color) {
   let [r, g, b, a = 255] = color;
   return `rgba(${r}, ${g}, ${b}, ${a / 255})`;
 }
-
-/* The one open popup of a window: a <browser> for the extension page,
-   made when the popup opens and removed when it closes. */
-class SeijakuPopup {
-  constructor(action, window, anchor, url) {
-    this.action = action;
-    this.extension = action.extension;
-    this.window = window;
-    this.anchor = anchor;
-    this.url = url;
-    this.panel = window.document.getElementById("ext-popup-panel");
-    this.closed = false;
-  }
-
-  open() {
-    let { document } = this.window;
-    let { extension, panel } = this;
-    let browser = document.createXULElement("browser");
-    this.browser = browser;
-    for (let [name, value] of Object.entries({
-      id: "ext-popup-browser",
-      type: "content",
-      disableglobalhistory: "true",
-      messagemanagergroup: "webext-browsers",
-      "webextension-view-type": "popup",
-      constrainpopups: "false",
-      // In the same group as the extension's other pages.
-      initialBrowsingContextGroupId: String(extension.policy.browsingContextGroupId),
-    })) {
-      browser.setAttribute(name, value);
-    }
-    if (extension.remote) {
-      browser.setAttribute("remote", "true");
-      browser.setAttribute("remoteType", extension.remoteType);
-      browser.setAttribute("maychangeremoteness", "true");
-      panel.setAttribute("remote", "true");
-    } else {
-      panel.removeAttribute("remote");
-    }
-
-    let ready = extension.remote
-      ? new Promise(resolve => browser.addEventListener("XULFrameLoaderCreated", resolve, { once: true }))
-      : Promise.resolve();
-
-    panel.replaceChildren(browser);
-    if (!extension.remote) {
-      // A non-remote browser makes its frame loader when touched.
-      browser.contentWindow; // eslint-disable-line no-unused-expressions
-    }
-
-    this.onHidden = event => {
-      if (event.target == panel) {
-        this.destroy();
-      }
-    };
-    panel.addEventListener("popuphidden", this.onHidden);
-    browser.addEventListener("DOMWindowClose", () => this.close());
-
-    let init = () => {
-      let mm = browser.messageManager;
-      mm.addMessageListener("Extension:BrowserResized", this);
-      mm.addMessageListener("Extension:BrowserBackgroundChanged", this);
-      ExtensionParent.apiManager.emit("extension-browser-inserted", browser);
-      mm.loadFrameScript("chrome://extensions/content/ext-browser-content.js", false, true);
-      mm.sendAsyncMessage("Extension:InitBrowser", {
-        allowScriptsToClose: true,
-        maxWidth: 800,
-        maxHeight: 600,
-        stylesheets: [],
-      });
-    };
-    browser.addEventListener("DidChangeBrowserRemoteness", init);
-
-    ready.then(() => {
-      if (this.closed) {
-        return;
-      }
-      init();
-      browser.fixupAndLoadURIString(this.url, { triggeringPrincipal: extension.principal });
-    });
-
-    try {
-      panel.openPopup(this.anchor, "after_start");
-    } catch (e) {
-      this.destroy();
-    }
-  }
-
-  receiveMessage({ name, data }) {
-    if (this.closed) {
-      return;
-    }
-    if (name == "Extension:BrowserResized") {
-      let { width, height } = data;
-      let style = this.browser.style;
-      style.width = style.minWidth = `${Math.max(width, 30)}px`;
-      style.height = style.minHeight = `${Math.max(height, 10)}px`;
-    } else if (name == "Extension:BrowserBackgroundChanged") {
-      // Extensions are built against a light panel; keep theirs or white.
-      this.panel.style.setProperty("--panel-background-color", data.background || "#fff");
-    }
-  }
-
-  close() {
-    try {
-      this.panel.hidePopup();
-    } catch (e) {
-      this.destroy();
-    }
-  }
-
-  destroy() {
-    if (this.closed) {
-      return;
-    }
-    this.closed = true;
-    this.panel.removeEventListener("popuphidden", this.onHidden);
-    this.panel.style.removeProperty("--panel-background-color");
-    try {
-      this.browser.messageManager?.removeMessageListener("Extension:BrowserResized", this);
-      this.browser.messageManager?.removeMessageListener("Extension:BrowserBackgroundChanged", this);
-    } catch (e) { /* already gone */ }
-    this.browser.remove();
-    if (SeijakuPopup.open.get(this.window) === this) {
-      SeijakuPopup.open.delete(this.window);
-    }
-  }
-}
-SeijakuPopup.open = new WeakMap();
 
 class SeijakuBrowserAction extends BrowserActionBase {
   constructor(extension, api) {
