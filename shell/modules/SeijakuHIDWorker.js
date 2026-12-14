@@ -164,7 +164,7 @@ function reportIds(preparsed, type, buttons, values) {
 /** One HID interface (a top-level collection), read with no access
     rights, which Windows allows even for devices it keeps for itself. */
 function describe(path, note = () => {}) {
-  let { HidD_GetAttributes, HidD_GetProductString, HidD_GetPreparsedData, HidD_FreePreparsedData, HidP_GetCaps, CloseHandle } = api();
+  let { HidD_GetAttributes, HidD_GetPreparsedData, HidD_FreePreparsedData, HidP_GetCaps, CloseHandle } = api();
   let handle = openPath(path, 0, 0);
   if (isInvalid(handle)) {
     note(`open ${lastError()}: ${path.slice(0, 60)}`);
@@ -176,11 +176,6 @@ function describe(path, note = () => {}) {
     if (!HidD_GetAttributes(handle, attrs.address())) {
       note(`attributes ${lastError()}`);
       return null;
-    }
-    let name = "";
-    let nameBuf = ctypes.ArrayType(ctypes.char16_t, 128)();
-    if (HidD_GetProductString(handle, nameBuf.address(), 256)) {
-      name = nameBuf.readString();
     }
     let preparsed = ctypes.voidptr_t();
     if (!HidD_GetPreparsedData(handle, preparsed.address())) {
@@ -200,7 +195,6 @@ function describe(path, note = () => {}) {
         vendorId: attrs.VendorID,
         productId: attrs.ProductID,
         version: attrs.VersionNumber,
-        productName: name,
         usage: c(0),
         usagePage: c(1),
         inputLength: c(2),
@@ -218,6 +212,41 @@ function describe(path, note = () => {}) {
   }
 }
 
+/** The device's name. Asked of the device itself, which for a sleeping
+    Bluetooth device can take seconds, so only for devices a site's
+    filters matched (attributes and capabilities come from Windows'
+    cache and are quick). */
+function productName(path) {
+  let handle = openPath(path, 0, 0);
+  if (isInvalid(handle)) {
+    return "";
+  }
+  try {
+    let buf = ctypes.ArrayType(ctypes.char16_t, 128)();
+    return api().HidD_GetProductString(handle, buf.address(), 256) ? buf.readString() : "";
+  } finally {
+    api().CloseHandle(handle);
+  }
+}
+
+/** WebHID filter matching: vendor, product, usage page, usage. */
+function matchesFilter(device, filter) {
+  if (filter.vendorId !== undefined && filter.vendorId != device.vendorId) {
+    return false;
+  }
+  if (filter.productId !== undefined && filter.productId != device.productId) {
+    return false;
+  }
+  if (filter.usagePage === undefined && filter.usage === undefined) {
+    return true;
+  }
+  return device.collections.some(
+    col =>
+      (filter.usagePage === undefined || filter.usagePage == col.usagePage) &&
+      (filter.usage === undefined || filter.usage == col.usage)
+  );
+}
+
 /** Collections a page may never reach: security keys, and the
     keyboards and mice Windows opens only for itself. */
 function blocked(col) {
@@ -229,7 +258,7 @@ function blocked(col) {
     (the smoke test passes the disk volumes'), only the interfaces are
     listed, to prove the device listing itself works on a machine with
     no HID devices. */
-function enumerate(classGuid) {
+function enumerate(classGuid, filters) {
   let a = api();
   let start = Date.now();
   let stats = { interfaces: 0, enumFailed: 0, detailFailed: 0, described: 0, describeFailed: 0, blocked: 0, errors: [], slowest: 0 };
@@ -316,19 +345,39 @@ function enumerate(classGuid) {
           key,
           vendorId: col.vendorId,
           productId: col.productId,
-          productName: col.productName,
+          productName: "",
           collections: [],
         };
         groups.set(key, device);
       }
-      device.productName ||= col.productName;
       device.collections.push(col);
     }
   } finally {
     a.SetupDiDestroyDeviceInfoList(set);
   }
+  stats.seen = groups.size;
+  stats.seenIds = [...groups.values()]
+    .map(d => `${d.vendorId.toString(16)}:${d.productId.toString(16)}/${d.collections.map(c => c.usagePage.toString(16)).join("+")}`)
+    .slice(0, 24);
+  let devices = [...groups.values()].filter(device => !filters || filters.some(f => matchesFilter(device, f)));
+  for (let device of devices) {
+    let began = Date.now();
+    for (let col of device.collections) {
+      try {
+        device.productName = productName(col.path);
+      } catch (e) {
+        note(`name threw: ${e.message}`);
+      }
+      if (device.productName) {
+        break;
+      }
+    }
+    stats.slowest = Math.max(stats.slowest, Date.now() - began);
+    // Each one as soon as it is ready, so a slow device can't hide the rest.
+    postMessage({ type: "device", device });
+  }
   stats.ms = Date.now() - start;
-  return { devices: [...groups.values()], stats };
+  return { devices, stats };
 }
 
 /* ------------------------------------------------------------ device */
@@ -551,7 +600,7 @@ function command(msg) {
 onmessage = ({ data: msg }) => {
   try {
     if (msg.type == "enumerate") {
-      postMessage({ type: "devices", ...enumerate(msg.classGuid) });
+      postMessage({ type: "devices", ...enumerate(msg.classGuid, msg.filters) });
     } else if (msg.type == "open") {
       let events = openDevice(msg.collections);
       postMessage({ type: "opened", ...events });
