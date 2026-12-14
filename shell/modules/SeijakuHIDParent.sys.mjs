@@ -38,7 +38,7 @@ function setEvent(handleString) {
     };
   }
   let { ctypes, SetEvent } = lazyCtypes;
-  SetEvent(ctypes.voidptr_t(ctypes.UInt64(handleString)));
+  SetEvent(ctypes.cast(ctypes.uintptr_t(ctypes.UInt64(handleString)), ctypes.voidptr_t));
 }
 
 function hex4(n) {
