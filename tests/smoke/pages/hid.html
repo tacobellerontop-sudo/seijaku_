@@ -1,22 +1,68 @@
 <!DOCTYPE html>
 <meta charset="utf-8">
 <title>hid:waiting</title>
-<p>WebHID check: the title reports what navigator.hid looks like.</p>
+<style>#go { position: fixed; inset: 0; width: 100%; height: 100%; }</style>
+<button id="go">Connect</button>
 <script>
-  // The WebHID add-on adds navigator.hid from a content script at
-  // document_start; give it a moment, then report. getDevices() needs the
-  // add-on's helper program, which the test machine doesn't have, so its
-  // answer is only reported, never required.
-  setTimeout(async () => {
-    let hid = navigator.hid;
-    let shape = `${typeof hid}:${typeof hid?.requestDevice}:${typeof hid?.getDevices}`;
-    let devices = "none";
-    if (hid?.getDevices) {
-      devices = await Promise.race([
-        hid.getDevices().then(list => `devices ${list.length}`, e => `getDevices ${e.name}`),
-        new Promise(resolve => setTimeout(() => resolve("getDevices pending"), 5000)),
-      ]);
+  // Seijaku's WebHID against its stand-in device (seijaku.webhid.testDevice,
+  // vendor 0x1209 product 0x0001): it echoes output reports back as input
+  // reports and keeps feature reports. The title reports each stage.
+  const log = [];
+  const report = text => (document.title = "hid:" + text);
+  function assert(cond, message) {
+    if (!cond) {
+      throw new Error(message);
     }
-    document.title = `hid:${shape}:${devices}`;
-  }, 1500);
+  }
+  (async () => {
+    if (!("hid" in navigator)) {
+      return report("missing");
+    }
+    try {
+      await navigator.hid.requestDevice({ filters: [] });
+      log.push("nogesture-allowed");
+    } catch (e) {
+      log.push("nogesture-" + e.name);
+    }
+    report("ready");
+  })();
+  document.getElementById("go").onclick = async () => {
+    if (document.title != "hid:ready") {
+      return;
+    }
+    report("asking");
+    try {
+      let [device] = await navigator.hid.requestDevice({ filters: [{ vendorId: 0x1209, productId: 0x0001 }] });
+      if (!device) {
+        return report("none");
+      }
+      assert(device instanceof HIDDevice, "not an HIDDevice");
+      assert(device.productName == "Seijaku test device", device.productName);
+      assert(device.collections[0].usagePage == 0xff00, "usagePage " + device.collections[0].usagePage);
+      assert(device.collections[0].outputReports[0].reportId == 1, "no output report 1");
+      await device.open();
+      assert(device.opened, "not opened");
+      let got = new Promise(resolve => device.addEventListener("inputreport", resolve, { once: true }));
+      await device.sendReport(1, new Uint8Array([1, 2, 3]));
+      let event = await got;
+      assert(event instanceof HIDInputReportEvent, "not an HIDInputReportEvent");
+      assert(event.data instanceof DataView, "data is not a DataView");
+      assert(event.reportId == 1 && event.data.getUint8(0) == 1 && event.data.getUint8(2) == 3, "echo was wrong");
+      log.push("echo");
+      await device.sendFeatureReport(2, new Uint8Array([9, 8]));
+      let feature = await device.receiveFeatureReport(2);
+      assert(feature.getUint8(0) == 2 && feature.getUint8(1) == 9 && feature.getUint8(2) == 8, "feature was wrong");
+      log.push("feature");
+      let list = await navigator.hid.getDevices();
+      assert(list.length == 1 && list[0] === device, "getDevices gave " + list.length);
+      await device.close();
+      await device.forget();
+      let after = await navigator.hid.getDevices();
+      assert(after.length == 0, "still allowed after forget()");
+      log.push("forget");
+      report("ok:" + log.join(","));
+    } catch (e) {
+      report("error:" + e.name + ":" + e.message + ":" + log.join(","));
+    }
+  };
 </script>

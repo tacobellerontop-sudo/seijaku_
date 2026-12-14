@@ -521,6 +521,7 @@
     await limiterChecks();
 
     await extensionChecks();
+    await hidChecks();
   }
 
   /* The downloads page: one entry comes off the list (the file
@@ -1382,42 +1383,65 @@
       return size;
     });
 
-    // WebHID: Firefox's engine has none, so Seijaku relies on the WebHID
-    // add-on (OpenPolyfill), which needs a page action and runs a
-    // navigator.hid polyfill in the page. Its helper program (which talks
-    // to the devices) isn't on the test machine.
-    await check("the WebHID add-on installs from addons.mozilla.org", async () => {
-      let amo = Seijaku.openTab("https://addons.mozilla.org/en-US/firefox/addon/webhid/");
-      await waitFor(
-        "addons.mozilla.org to load",
-        () => amo.browser?.currentURI?.host == "addons.mozilla.org" && !amo.el.hasAttribute("busy"),
-        60000
-      );
-      let { id } = await AddonManager.webAPI.createInstall(amo.browser, {
-        url: "https://addons.mozilla.org/firefox/downloads/latest/webhid/latest.xpi",
-        triggeringPrincipal: amo.browser.contentPrincipal,
-        sourceHost: "addons.mozilla.org",
-        sourceURL: amo.browser.currentURI.spec,
-      });
-      let done = AddonManager.webAPI.addonInstallDoInstall(amo.browser, id);
-      done.catch(() => {});
-      let prompt = await waitFor("the permission prompt", () => Seijaku._extPrompts?.[0], 120000);
-      assert(/WebHID/i.test(prompt.title), prompt.title);
-      Seijaku.answerExtensionPrompt(true);
-      await done;
-      let addon = await AddonManager.getAddonByID("webhid@k4zoku.dev");
-      assert(addon?.isActive, "the WebHID add-on is not active");
-      Seijaku.closeTab(amo);
-      return `${addon.version}; prompt listed ${prompt.lines.length} permissions`;
+  }
+
+  /* WebHID: Seijaku's own navigator.hid (SeijakuHID*.sys.mjs). Pages
+     use the stand-in device from seijaku.webhid.testDevice; the Windows
+     device list itself is read too, through hid.dll, to prove the
+     js-ctypes side runs (the test machine may have no HID devices). */
+  async function hidChecks() {
+    const HID = ChromeUtils.importESModule("resource://seijaku/SeijakuHIDParent.sys.mjs");
+    Services.prefs.setBoolPref("seijaku.webhid.testDevice", true);
+
+    await check("Windows HID devices list through hid.dll", async () => {
+      let devices = await HID.listWindowsDevices();
+      assert(Array.isArray(devices), "no list");
+      return `${devices.length} devices: ${devices.map(d => d.productName || "?").join(", ").slice(0, 200)}`;
     });
 
-    await check("pages see navigator.hid with the WebHID add-on", async () => {
+    await check("WebHID: a site picks a device, then sends and receives reports", async () => {
       let page = await openAndLoad("hid.html");
-      let title = await waitFor("the page's report", () => page.title?.startsWith("hid:") && page.title != "hid:waiting" && page.title, 30000);
+      await waitFor("navigator.hid", () => page.title != "hid:waiting" && page.title);
+      assert(page.title == "hid:ready", page.title);
+      let tries = 0;
+      await waitFor("a device prompt", () => {
+        if (page.title == "hid:ready" && tries++ % 10 == 0) {
+          pageMouse(page.browser, [["mousedown", 40, 40, 0], ["mouseup", 40, 40, 0]]);
+        }
+        return Seijaku._permActive?.type == "hid";
+      });
+      let options = [...document.querySelectorAll('#perm-choices input[name="perm-hid"]')];
+      let labels = Seijaku._permActive.choices.hid.map(c => c.label);
+      assert(document.getElementById("perm-allow").disabled, "Allow was on before a device was picked");
+      let index = labels.findIndex(label => label.startsWith("Seijaku test device"));
+      assert(index >= 0, `no test device in ${labels.join(" | ")}`);
+      options[index].checked = true;
+      Seijaku.updatePermissionAllow();
+      Seijaku.answerPermission(true, false);
+      await waitFor("the page's report", () => /^hid:(ok|error|none)/.test(page.title), 30000);
       Seijaku.closeTab(page);
-      assert(title.startsWith("hid:object:function:function"), title);
-      return title;
+      assert(page.title == "hid:ok:nogesture-SecurityError,echo,feature,forget", page.title);
+      return page.title;
     });
+
+    await check("WebHID: a blocked device prompt gives the page no device", async () => {
+      let page = await openAndLoad("hid.html");
+      await waitFor("navigator.hid", () => page.title == "hid:ready");
+      let tries = 0;
+      await waitFor("a device prompt", () => {
+        if (page.title == "hid:ready" && tries++ % 10 == 0) {
+          pageMouse(page.browser, [["mousedown", 40, 40, 0], ["mouseup", 40, 40, 0]]);
+        }
+        return Seijaku._permActive?.type == "hid";
+      });
+      Seijaku.answerPermission(false, false);
+      await waitFor("the page's report", () => /^hid:(ok|error|none)/.test(page.title), 30000);
+      Seijaku.closeTab(page);
+      assert(page.title == "hid:none", page.title);
+      return page.title;
+    });
+
+    Services.prefs.clearUserPref("seijaku.webhid.testDevice");
   }
 
   window.addEventListener("load", () => {

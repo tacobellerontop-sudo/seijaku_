@@ -4,8 +4,7 @@
    only while the extension shows it for the current tab. The per-tab
    state (shown, icon, title, popup) is the engine's own PageActionBase;
    the popup is the same SeijakuPopup a browserAction uses. Modelled on
-   Firefox's ext-pageAction.js (Mozilla Public License 2.0). Extensions
-   such as the WebHID add-on show it on pages that use a device. */
+   Firefox's ext-pageAction.js (Mozilla Public License 2.0). */
 
 "use strict";
 

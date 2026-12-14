@@ -32,7 +32,10 @@ Seijaku leaves out is everything around it that you didn't ask for.
   home. ([The full list](docs/STRIPPED.md).)
 - **Your extensions come along.** Install add-ons straight from
   addons.mozilla.org. uBlock Origin and Bitwarden work, popups and
-  passkeys included, and the WebHID add-on brings WebHID to sites.
+  passkeys included.
+- **USB devices for sites that need them.** WebHID works (keyboard
+  configurators such as VIA, controllers, stream decks) with nothing
+  extra to install; you pick each device a site may use.
 - **Calm to look at.** Two themes, ink (dark) and paper (light), one
   vermilion accent, and a home page that greets you instead of
   advertising at you.

@@ -101,6 +101,23 @@ try {
   });
 } catch (e) { /* already registered by another window */ }
 
+// WebHID (navigator.hid): the engine has none, so Seijaku supplies it
+// and reaches devices through Windows' own HID functions (see
+// SeijakuHIDParent.sys.mjs). Secure pages only; the page side only adds
+// a getter until a page actually reads navigator.hid.
+try {
+  ChromeUtils.registerWindowActor("SeijakuHID", {
+    parent: { esModuleURI: "resource://seijaku/SeijakuHIDParent.sys.mjs" },
+    child: { esModuleURI: "resource://seijaku/SeijakuHIDChild.sys.mjs", events: { DOMWindowCreated: {} } },
+    matches: ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
+    messageManagerGroups: ["browsers"],
+    allFrames: true,
+    // The parent half trusts nothing the page side says about which
+    // site is asking or what it was granted: it checks both itself.
+    safeForUntrustedWebProcess: true,
+  });
+} catch (e) { /* already registered by another window */ }
+
 // PDFs: Firefox's own viewer (pdf.js) ships in the engine, not in the
 // dropped browser/ folder, but Firefox's front end is what starts it:
 // it registers the viewer's page actor and makes pdf.js the handler
@@ -2007,7 +2024,7 @@ var Seijaku = {
     list.replaceChildren();
     let grants = this.getPermissionsFor(host);
     let types = Object.keys(grants);
-    if (!types.length) {
+    if (!types.length && !this.hidPermissions(tab).length) {
       let empty = document.createElement("div");
       empty.className = "muted";
       empty.textContent = "No permissions granted or blocked yet.";
@@ -2028,6 +2045,7 @@ var Seijaku = {
       row.append(label, revoke);
       list.append(row);
     }
+    this.appendHIDPermissionRows(list, tab, () => this.showSiteInfo());
     try {
       let width = 360;
       let x = Math.max(0, window.screenX + Math.round((window.outerWidth - width) / 2));
@@ -4939,6 +4957,7 @@ var Seijaku = {
       camera: "use the camera",
       microphone: "use the microphone",
       screen: "see your screen",
+      hid: "connect to a device",
       "desktop-notification": "show notifications",
       geolocation: "know your location",
     }[type] || `use ${type}`;
@@ -5093,6 +5112,88 @@ var Seijaku = {
     }
   },
 
+  /** WebHID device choices from SeijakuHIDParent.sys.mjs: req has
+      host, browser, choices (the matching devices as { id, label }),
+      allow(index) and cancel(). The user always picks the device; the
+      parent remembers the pick for the site. */
+  queueHIDRequest(req) {
+    try {
+      if (!req.choices.length) {
+        this.showMessage(`No matching device is connected for ${req.host || "this site"}`, "error");
+        req.cancel();
+        return;
+      }
+      this._permQueue.push({
+        request: { allow: picks => req.allow(picks?.hid), cancel: () => req.cancel() },
+        host: req.host,
+        type: "hid",
+        types: ["hid"],
+        media: true,
+        choices: { hid: req.choices },
+        picks: {},
+        browser: req.browser || null,
+      });
+      this.nextPermission();
+    } catch (e) {
+      try {
+        req.cancel();
+      } catch (_e) { /* already answered */ }
+    }
+  },
+
+  /** A tab's WebHID devices, kept in the engine's permission manager
+      for the page's exact origin (see SeijakuHIDParent.sys.mjs). */
+  hidPermissions(tab) {
+    let principal = tab?.browser?.contentPrincipal;
+    if (!principal || principal.isNullPrincipal || principal.isSystemPrincipal) {
+      return [];
+    }
+    try {
+      return Services.perms
+        .getAllForPrincipal(principal)
+        .filter(perm => perm.type.startsWith("seijaku-hid:") && perm.capability == Services.perms.ALLOW_ACTION)
+        .map(perm => ({ principal, type: perm.type }));
+    } catch (e) {
+      return [];
+    }
+  },
+
+  /** Rows for a tab's WebHID devices in a permissions list, each with
+      Revoke; refresh redraws the list after one. */
+  appendHIDPermissionRows(list, tab, refresh) {
+    let devices = this.hidPermissions(tab);
+    if (!devices.length) {
+      return 0;
+    }
+    let names;
+    try {
+      names = ChromeUtils.importESModule("resource://seijaku/SeijakuHIDParent.sys.mjs").deviceNames;
+    } catch (e) {
+      names = new Map();
+    }
+    for (let { principal, type } of devices) {
+      let ids = type.slice("seijaku-hid:".length);
+      let name = names.get(type);
+      let row = document.createElement("div");
+      row.className = "perm-manage-row";
+      let label = document.createElement("span");
+      label.textContent = `${name ? `use ${name} (${ids})` : `use the device ${ids}`}: allow`;
+      let revoke = document.createElement("button");
+      revoke.type = "button";
+      revoke.textContent = "Revoke";
+      revoke.addEventListener("click", () => {
+        try {
+          Services.perms.removeFromPrincipal(principal, type);
+        } catch (e) { /* already gone */ }
+        this.updatePermLock();
+        refresh();
+      });
+      row.append(label, revoke);
+      list.append(row);
+    }
+    return devices.length;
+  },
+
   preferredDevice(host, type, list) {
     let last = this._mediaLastPick.get(`${host}|${type}`);
     let index = last ? list.findIndex(item => item.id == last) : -1;
@@ -5167,10 +5268,12 @@ var Seijaku = {
     if (!entry.media) {
       return;
     }
-    let titles = { camera: "Camera", microphone: "Microphone", screen: "Share" };
+    let titles = { camera: "Camera", microphone: "Microphone", screen: "Share", hid: "Device" };
     for (let type of entry.types) {
       let list = entry.choices[type] || [];
-      if (list.length < 2 && type != "screen") {
+      // Screen and device choices always show: the user picks.
+      let mustPick = type == "screen" || type == "hid";
+      if (list.length < 2 && !mustPick) {
         continue;
       }
       let group = document.createElement("div");
@@ -5179,7 +5282,7 @@ var Seijaku = {
       title.className = "perm-choice-title";
       title.textContent = titles[type] || type;
       group.append(title);
-      let preferred = type == "screen" ? -1 : this.preferredDevice(entry.host, type, list);
+      let preferred = mustPick ? -1 : this.preferredDevice(entry.host, type, list);
       list.forEach((item, i) => {
         let row = document.createElement("label");
         row.className = "perm-choice";
@@ -5208,7 +5311,7 @@ var Seijaku = {
       let checked = document.querySelector(`#perm-choices input[name="perm-${type}"]:checked`);
       if (checked) {
         picks[type] = Number(checked.value);
-      } else if (type != "screen" && list.length) {
+      } else if (type != "screen" && type != "hid" && list.length) {
         picks[type] = this.preferredDevice(entry.host, type, list);
       } else {
         return null;
@@ -5258,7 +5361,9 @@ var Seijaku = {
       `${entry.host || "This site"} wants to ${this.permissionAskText(entry.types || [entry.type])}.`;
     document.getElementById("perm-remember").checked = false;
     // Screen sharing is asked every time, so it has nothing to remember.
-    document.getElementById("perm-remember-row").hidden = entry.types?.includes("screen") ?? false;
+    // A picked device is remembered for the site by itself.
+    document.getElementById("perm-remember-row").hidden =
+      entry.types?.some(type => type == "screen" || type == "hid") ?? false;
     this.fillPermissionChoices(entry);
     this.updatePermissionAllow();
     // A prompt stays until it is answered: a click on the page (say,
@@ -5292,6 +5397,9 @@ var Seijaku = {
       }
     }
     for (let type of entry.types || [entry.type]) {
+      if (type == "hid") {
+        continue;
+      }
       if (remember && entry.host && type != "screen") {
         this.setPermission(entry.host, type, allow ? "allow" : "block");
       }
@@ -5321,7 +5429,7 @@ var Seijaku = {
     }
     let host = this.selected ? this.permissionHost(this.selected.url) : "";
     let grants = host ? this.getPermissionsFor(host) : {};
-    let hasAny = Object.keys(grants).length > 0;
+    let hasAny = Object.keys(grants).length > 0 || this.hidPermissions(this.selected).length > 0;
     lock.hidden = !hasAny;
     lock.title = hasAny
       ? `Site permissions for ${host} — click to manage`
@@ -5347,7 +5455,7 @@ var Seijaku = {
     list.replaceChildren();
     let grants = this.getPermissionsFor(host);
     let types = Object.keys(grants);
-    if (!types.length) {
+    if (!types.length && !this.hidPermissions(this.selected).length) {
       let empty = document.createElement("div");
       empty.className = "muted";
       empty.textContent = "Nothing granted or blocked yet.";
@@ -5368,6 +5476,7 @@ var Seijaku = {
       row.append(label, revoke);
       list.append(row);
     }
+    this.appendHIDPermissionRows(list, this.selected, () => this.showPermissionManage());
     try {
       let width = 360;
       let x = Math.max(0, window.screenX + Math.round((window.outerWidth - width) / 2));

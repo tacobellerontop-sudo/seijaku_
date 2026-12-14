@@ -89,7 +89,7 @@ browser.tabs.onUpdated.addListener(async (tabId, info, tab) => {
     return activated.length;
   });
 
-  // The WebHID add-on shows its page action on pages that use a device.
+  // A page action: shown per tab, hidden by default.
   await check("pageAction", async () => {
     assert(!(await browser.pageAction.isShown({ tabId })), "shown before show()");
     await browser.pageAction.setTitle({ tabId, title: "Smoke page here" });
