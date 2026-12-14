@@ -73,15 +73,19 @@ function testDevice() {
   };
 }
 
-/** Lists the connected devices (a short-lived worker reads them). */
-export async function enumerate() {
+/** Lists the connected devices that match any of the filters (all
+    devices for null), through a short-lived worker. */
+export async function enumerate(filters = null) {
   let devices = [];
   if (Services.prefs.getBoolPref("seijaku.webhid.testDevice", false)) {
-    devices.push(testDevice());
+    let test = testDevice();
+    if (!filters || filters.some(f => matchesFilter(test, f))) {
+      devices.push(test);
+    }
   }
-  if (Services.appinfo.OS == "WINNT") {
+  if (Services.appinfo.OS == "WINNT" && (!filters || filters.length)) {
     try {
-      devices.push(...(await listWindowsDevices()));
+      devices.push(...(await listWindowsDevices(null, filters)));
     } catch (e) {
       console.error("Seijaku WebHID: listing devices", e);
     }
@@ -94,21 +98,40 @@ export async function enumerate() {
   return devices;
 }
 
-export function listWindowsDevices() {
+/** The last Windows listing's stats (see enumerate in the worker). */
+export let lastListing = null;
+
+export async function listWindowsDevices(classGuid = null, filters = null) {
+  let { devices, stats } = await runWorkerListing(classGuid, filters);
+  lastListing = stats;
+  if (!devices.length && !classGuid) {
+    console.warn("Seijaku WebHID: no matching devices", JSON.stringify(filters), JSON.stringify(stats));
+  }
+  return devices;
+}
+
+/** Devices arrive one by one; one that hangs Windows for longer than
+    the time limit leaves the ones already found. */
+function runWorkerListing(classGuid, filters) {
   return new Promise((resolve, reject) => {
     let worker = new ChromeWorker(WORKER_URL);
+    let found = [];
     let timer = setTimeout(() => {
       worker.terminate();
-      reject(new Error("timed out"));
-    }, 15000);
+      resolve({ devices: found, stats: { timedOut: true, found: found.length } });
+    }, 20000);
     let done = () => {
       clearTimeout(timer);
       worker.terminate();
     };
     worker.onmessage = ({ data }) => {
+      if (data.type == "device") {
+        found.push(data.device);
+        return;
+      }
       done();
       if (data.type == "devices") {
-        resolve(data.devices);
+        resolve({ devices: data.devices, stats: data.stats });
       } else {
         reject(new Error(data.error || "no devices"));
       }
@@ -117,7 +140,7 @@ export function listWindowsDevices() {
       done();
       reject(new Error(event.message));
     };
-    worker.postMessage({ type: "enumerate" });
+    worker.postMessage({ type: "enumerate", classGuid, filters });
   });
 }
 
@@ -355,8 +378,22 @@ export class SeijakuHIDParent extends JSWindowActorParent {
     );
   }
 
+  /** Only the vendor:product pairs this site was given are looked
+      for; a site with none costs no device listing at all. */
   async grantedDevices() {
-    return (await enumerate()).filter(device => this.granted(device));
+    let filters = [];
+    try {
+      for (let perm of Services.perms.getAllForPrincipal(this.principal)) {
+        if (perm.type.startsWith(PERM_PREFIX) && perm.capability == Services.perms.ALLOW_ACTION) {
+          let [vendorId, productId] = perm.type.slice(PERM_PREFIX.length).split(":").map(n => parseInt(n, 16));
+          filters.push({ vendorId, productId });
+        }
+      }
+    } catch (e) { /* no permissions to read */ }
+    if (!filters.length) {
+      return [];
+    }
+    return (await enumerate(filters)).filter(device => this.granted(device));
   }
 
   async findDevice(id) {
@@ -398,10 +435,8 @@ export class SeijakuHIDParent extends JSWindowActorParent {
   async requestDevice(data) {
     let filters = cleanFilters(data?.filters);
     let exclusions = cleanFilters(data?.exclusionFilters);
-    let devices = (await enumerate()).filter(
-      device =>
-        (!filters.length || filters.some(f => matchesFilter(device, f))) &&
-        !exclusions.some(f => matchesFilter(device, f))
+    let devices = (await enumerate(filters.length ? filters : null)).filter(
+      device => !exclusions.some(f => matchesFilter(device, f))
     );
     let browser = this.browsingContext.top.embedderElement;
     let win = shellWindowFor(browser);
@@ -417,6 +452,9 @@ export class SeijakuHIDParent extends JSWindowActorParent {
         win.Seijaku.queueHIDRequest({
           host,
           browser,
+          // How many devices Windows showed in all, for the "none
+          // matched" message.
+          seen: lastListing?.seen ?? null,
           choices: devices.map(device => ({
             id: device.key,
             label: `${device.productName || "USB device"} (${hex4(device.vendorId)}:${hex4(device.productId)})`,
@@ -467,7 +505,7 @@ export class SeijakuHIDParent extends JSWindowActorParent {
   }
 
   async forget(id) {
-    let info = openDevices.get(id)?.info || (await enumerate()).find(device => device.key == id);
+    let info = openDevices.get(id)?.info || (await this.grantedDevices()).find(device => device.key == id);
     this.close(id);
     if (info) {
       Services.perms.removeFromPrincipal(this.principal, permissionType(info));

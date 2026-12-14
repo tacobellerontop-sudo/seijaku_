@@ -163,30 +163,30 @@ function reportIds(preparsed, type, buttons, values) {
 
 /** One HID interface (a top-level collection), read with no access
     rights, which Windows allows even for devices it keeps for itself. */
-function describe(path) {
-  let { HidD_GetAttributes, HidD_GetProductString, HidD_GetPreparsedData, HidD_FreePreparsedData, HidP_GetCaps, CloseHandle } = api();
+function describe(path, note = () => {}) {
+  let { HidD_GetAttributes, HidD_GetPreparsedData, HidD_FreePreparsedData, HidP_GetCaps, CloseHandle } = api();
   let handle = openPath(path, 0, 0);
   if (isInvalid(handle)) {
+    note(`open ${lastError()}: ${path.slice(0, 60)}`);
     return null;
   }
   try {
     let attrs = new HIDD_ATTRIBUTES();
     attrs.Size = HIDD_ATTRIBUTES.size;
     if (!HidD_GetAttributes(handle, attrs.address())) {
+      note(`attributes ${lastError()}`);
       return null;
-    }
-    let name = "";
-    let nameBuf = ctypes.ArrayType(ctypes.char16_t, 128)();
-    if (HidD_GetProductString(handle, nameBuf.address(), 256)) {
-      name = nameBuf.readString();
     }
     let preparsed = ctypes.voidptr_t();
     if (!HidD_GetPreparsedData(handle, preparsed.address())) {
+      note(`preparsed ${lastError()}`);
       return null;
     }
     try {
       let caps = new HIDP_CAPS();
-      if (HidP_GetCaps(preparsed, caps.address()) != HIDP_STATUS_SUCCESS) {
+      let status = HidP_GetCaps(preparsed, caps.address());
+      if (status != HIDP_STATUS_SUCCESS) {
+        note(`caps ${status}`);
         return null;
       }
       let c = i => caps[i];
@@ -195,7 +195,6 @@ function describe(path) {
         vendorId: attrs.VendorID,
         productId: attrs.ProductID,
         version: attrs.VersionNumber,
-        productName: name,
         usage: c(0),
         usagePage: c(1),
         inputLength: c(2),
@@ -213,16 +212,68 @@ function describe(path) {
   }
 }
 
+/** The device's name. Asked of the device itself, which for a sleeping
+    Bluetooth device can take seconds, so only for devices a site's
+    filters matched (attributes and capabilities come from Windows'
+    cache and are quick). */
+function productName(path) {
+  let handle = openPath(path, 0, 0);
+  if (isInvalid(handle)) {
+    return "";
+  }
+  try {
+    let buf = ctypes.ArrayType(ctypes.char16_t, 128)();
+    return api().HidD_GetProductString(handle, buf.address(), 256) ? buf.readString() : "";
+  } finally {
+    api().CloseHandle(handle);
+  }
+}
+
+/** WebHID filter matching: vendor, product, usage page, usage. */
+function matchesFilter(device, filter) {
+  if (filter.vendorId !== undefined && filter.vendorId != device.vendorId) {
+    return false;
+  }
+  if (filter.productId !== undefined && filter.productId != device.productId) {
+    return false;
+  }
+  if (filter.usagePage === undefined && filter.usage === undefined) {
+    return true;
+  }
+  return device.collections.some(
+    col =>
+      (filter.usagePage === undefined || filter.usagePage == col.usagePage) &&
+      (filter.usage === undefined || filter.usage == col.usage)
+  );
+}
+
 /** Collections a page may never reach: security keys, and the
     keyboards and mice Windows opens only for itself. */
 function blocked(col) {
   return col.usagePage == FIDO_USAGE_PAGE || (col.usagePage == 1 && (col.usage == 2 || col.usage == 6));
 }
 
-function enumerate() {
+/** The HID devices, and what happened on the way (stats), which the
+    shell logs when nothing is found. With a class GUID instead of HID's
+    (the smoke test passes the disk volumes'), only the interfaces are
+    listed, to prove the device listing itself works on a machine with
+    no HID devices. */
+function enumerate(classGuid, filters) {
   let a = api();
+  let start = Date.now();
+  let stats = { interfaces: 0, enumFailed: 0, detailFailed: 0, described: 0, describeFailed: 0, blocked: 0, errors: [], slowest: 0 };
+  let note = text => stats.errors.length < 20 && stats.errors.push(text);
   let guid = new GUID();
-  a.HidD_GetHidGuid(guid.address());
+  if (classGuid) {
+    guid.Data1 = classGuid.Data1;
+    guid.Data2 = classGuid.Data2;
+    guid.Data3 = classGuid.Data3;
+    for (let i = 0; i < 8; i++) {
+      guid.Data4[i] = classGuid.Data4[i];
+    }
+  } else {
+    a.HidD_GetHidGuid(guid.address());
+  }
   let set = a.SetupDiGetClassDevsW(guid.address(), null, null, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
   if (isInvalid(set)) {
     throw new Error(`SetupDiGetClassDevs failed (${lastError()})`);
@@ -233,14 +284,23 @@ function enumerate() {
       let iface = new SP_DEVICE_INTERFACE_DATA();
       iface.cbSize = SP_DEVICE_INTERFACE_DATA.size;
       if (!a.SetupDiEnumDeviceInterfaces(set, null, guid.address(), index, iface.address())) {
-        if (lastError() == ERROR_NO_MORE_ITEMS) {
+        let error = lastError();
+        if (error == ERROR_NO_MORE_ITEMS) {
+          break;
+        }
+        stats.enumFailed++;
+        note(`enum ${index}: ${error}`);
+        if (stats.enumFailed > 16) {
           break;
         }
         continue;
       }
+      stats.interfaces++;
       let required = DWORD(0);
       a.SetupDiGetDeviceInterfaceDetailW(set, iface.address(), null, 0, required.address(), null);
       if (!required.value || required.value > 4096) {
+        stats.detailFailed++;
+        note(`detail size ${required.value}: ${lastError()}`);
         continue;
       }
       let detail = ctypes.ArrayType(ctypes.uint8_t, required.value)();
@@ -249,16 +309,31 @@ function enumerate() {
       let info = new SP_DEVINFO_DATA();
       info.cbSize = SP_DEVINFO_DATA.size;
       if (!a.SetupDiGetDeviceInterfaceDetailW(set, iface.address(), detail.address(), required.value, null, info.address())) {
+        stats.detailFailed++;
+        note(`detail: ${lastError()}`);
         continue;
       }
       let path = ctypes.cast(detail.addressOfElement(4), ctypes.char16_t.ptr).readString();
+      if (classGuid) {
+        stats.described++;
+        continue;
+      }
       let col;
+      let began = Date.now();
       try {
-        col = describe(path);
+        col = describe(path, note);
       } catch (e) {
+        note(`describe threw: ${e.message}`);
         col = null;
       }
-      if (!col || blocked(col)) {
+      stats.slowest = Math.max(stats.slowest, Date.now() - began);
+      if (!col) {
+        stats.describeFailed++;
+        continue;
+      }
+      stats.described++;
+      if (blocked(col)) {
+        stats.blocked++;
         continue;
       }
       let parent = DWORD(0);
@@ -270,18 +345,39 @@ function enumerate() {
           key,
           vendorId: col.vendorId,
           productId: col.productId,
-          productName: col.productName,
+          productName: "",
           collections: [],
         };
         groups.set(key, device);
       }
-      device.productName ||= col.productName;
       device.collections.push(col);
     }
   } finally {
     a.SetupDiDestroyDeviceInfoList(set);
   }
-  return [...groups.values()];
+  stats.seen = groups.size;
+  stats.seenIds = [...groups.values()]
+    .map(d => `${d.vendorId.toString(16)}:${d.productId.toString(16)}/${d.collections.map(c => c.usagePage.toString(16)).join("+")}`)
+    .slice(0, 24);
+  let devices = [...groups.values()].filter(device => !filters || filters.some(f => matchesFilter(device, f)));
+  for (let device of devices) {
+    let began = Date.now();
+    for (let col of device.collections) {
+      try {
+        device.productName = productName(col.path);
+      } catch (e) {
+        note(`name threw: ${e.message}`);
+      }
+      if (device.productName) {
+        break;
+      }
+    }
+    stats.slowest = Math.max(stats.slowest, Date.now() - began);
+    // Each one as soon as it is ready, so a slow device can't hide the rest.
+    postMessage({ type: "device", device });
+  }
+  stats.ms = Date.now() - start;
+  return { devices, stats };
 }
 
 /* ------------------------------------------------------------ device */
@@ -504,7 +600,7 @@ function command(msg) {
 onmessage = ({ data: msg }) => {
   try {
     if (msg.type == "enumerate") {
-      postMessage({ type: "devices", devices: enumerate() });
+      postMessage({ type: "devices", ...enumerate(msg.classGuid, msg.filters) });
     } else if (msg.type == "open") {
       let events = openDevice(msg.collections);
       postMessage({ type: "opened", ...events });
