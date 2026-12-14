@@ -653,6 +653,10 @@ body {
   height: 16px;
   display: block;
 }
+/* A pageAction button hides while its extension hides it for the tab. */
+.ext-button[hidden] {
+  display: none;
+}
 .ext-button:disabled {
   opacity: 0.4;
   cursor: default;

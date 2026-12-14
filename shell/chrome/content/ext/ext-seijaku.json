@@ -6,6 +6,13 @@
     "manifest": ["browser_action", "action"],
     "paths": [["browserAction"], ["action"]]
   },
+  "pageAction": {
+    "url": "chrome://seijaku/content/ext/ext-pageAction.js",
+    "schema": "chrome://extensions/content/schemas/page_action.json",
+    "scopes": ["addon_parent"],
+    "manifest": ["page_action"],
+    "paths": [["pageAction"]]
+  },
   "tabs": {
     "url": "chrome://seijaku/content/ext/ext-tabs.js",
     "schema": "chrome://seijaku/content/ext/schemas/tabs.json",

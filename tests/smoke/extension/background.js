@@ -89,6 +89,17 @@ browser.tabs.onUpdated.addListener(async (tabId, info, tab) => {
     return activated.length;
   });
 
+  // A page action: shown per tab, hidden by default.
+  await check("pageAction", async () => {
+    assert(!(await browser.pageAction.isShown({ tabId })), "shown before show()");
+    await browser.pageAction.setTitle({ tabId, title: "Smoke page here" });
+    await browser.pageAction.show(tabId);
+    assert(await browser.pageAction.isShown({ tabId }), "not shown after show()");
+    let title = await browser.pageAction.getTitle({ tabId });
+    assert(title == "Smoke page here", title);
+    return title;
+  });
+
   // Bitwarden's passkey prompt: a popup window of its own, which the
   // extension closes itself. Closing it must leave this window open.
   await check("popup window", async () => {
