@@ -1396,7 +1396,17 @@
     await check("Windows HID devices list through hid.dll", async () => {
       let devices = await HID.listWindowsDevices();
       assert(Array.isArray(devices), "no list");
-      return `${devices.length} devices: ${devices.map(d => d.productName || "?").join(", ").slice(0, 200)}`;
+      let hidStats = JSON.stringify(HID.lastListing);
+      // The listing itself, on a class every machine has (disk volumes).
+      await HID.listWindowsDevices({
+        Data1: 0x53f5630d,
+        Data2: 0xb6bf,
+        Data3: 0x11d0,
+        Data4: [0x94, 0xf2, 0x00, 0xa0, 0xc9, 0x1e, 0xfb, 0x8b],
+      });
+      let volumes = HID.lastListing;
+      assert(volumes.interfaces > 0 && volumes.described == volumes.interfaces, `volumes: ${JSON.stringify(volumes)}`);
+      return `${devices.length} HID devices: ${devices.map(d => d.productName || "?").join(", ").slice(0, 200)}; HID listing ${hidStats}; volumes ${volumes.interfaces}`;
     });
 
     // No HID device can be plugged into the test machine, so a named

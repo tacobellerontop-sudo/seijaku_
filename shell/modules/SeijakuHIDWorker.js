@@ -163,16 +163,18 @@ function reportIds(preparsed, type, buttons, values) {
 
 /** One HID interface (a top-level collection), read with no access
     rights, which Windows allows even for devices it keeps for itself. */
-function describe(path) {
+function describe(path, note = () => {}) {
   let { HidD_GetAttributes, HidD_GetProductString, HidD_GetPreparsedData, HidD_FreePreparsedData, HidP_GetCaps, CloseHandle } = api();
   let handle = openPath(path, 0, 0);
   if (isInvalid(handle)) {
+    note(`open ${lastError()}: ${path.slice(0, 60)}`);
     return null;
   }
   try {
     let attrs = new HIDD_ATTRIBUTES();
     attrs.Size = HIDD_ATTRIBUTES.size;
     if (!HidD_GetAttributes(handle, attrs.address())) {
+      note(`attributes ${lastError()}`);
       return null;
     }
     let name = "";
@@ -182,11 +184,14 @@ function describe(path) {
     }
     let preparsed = ctypes.voidptr_t();
     if (!HidD_GetPreparsedData(handle, preparsed.address())) {
+      note(`preparsed ${lastError()}`);
       return null;
     }
     try {
       let caps = new HIDP_CAPS();
-      if (HidP_GetCaps(preparsed, caps.address()) != HIDP_STATUS_SUCCESS) {
+      let status = HidP_GetCaps(preparsed, caps.address());
+      if (status != HIDP_STATUS_SUCCESS) {
+        note(`caps ${status}`);
         return null;
       }
       let c = i => caps[i];
@@ -219,10 +224,27 @@ function blocked(col) {
   return col.usagePage == FIDO_USAGE_PAGE || (col.usagePage == 1 && (col.usage == 2 || col.usage == 6));
 }
 
-function enumerate() {
+/** The HID devices, and what happened on the way (stats), which the
+    shell logs when nothing is found. With a class GUID instead of HID's
+    (the smoke test passes the disk volumes'), only the interfaces are
+    listed, to prove the device listing itself works on a machine with
+    no HID devices. */
+function enumerate(classGuid) {
   let a = api();
+  let start = Date.now();
+  let stats = { interfaces: 0, enumFailed: 0, detailFailed: 0, described: 0, describeFailed: 0, blocked: 0, errors: [], slowest: 0 };
+  let note = text => stats.errors.length < 20 && stats.errors.push(text);
   let guid = new GUID();
-  a.HidD_GetHidGuid(guid.address());
+  if (classGuid) {
+    guid.Data1 = classGuid.Data1;
+    guid.Data2 = classGuid.Data2;
+    guid.Data3 = classGuid.Data3;
+    for (let i = 0; i < 8; i++) {
+      guid.Data4[i] = classGuid.Data4[i];
+    }
+  } else {
+    a.HidD_GetHidGuid(guid.address());
+  }
   let set = a.SetupDiGetClassDevsW(guid.address(), null, null, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
   if (isInvalid(set)) {
     throw new Error(`SetupDiGetClassDevs failed (${lastError()})`);
@@ -233,14 +255,23 @@ function enumerate() {
       let iface = new SP_DEVICE_INTERFACE_DATA();
       iface.cbSize = SP_DEVICE_INTERFACE_DATA.size;
       if (!a.SetupDiEnumDeviceInterfaces(set, null, guid.address(), index, iface.address())) {
-        if (lastError() == ERROR_NO_MORE_ITEMS) {
+        let error = lastError();
+        if (error == ERROR_NO_MORE_ITEMS) {
+          break;
+        }
+        stats.enumFailed++;
+        note(`enum ${index}: ${error}`);
+        if (stats.enumFailed > 16) {
           break;
         }
         continue;
       }
+      stats.interfaces++;
       let required = DWORD(0);
       a.SetupDiGetDeviceInterfaceDetailW(set, iface.address(), null, 0, required.address(), null);
       if (!required.value || required.value > 4096) {
+        stats.detailFailed++;
+        note(`detail size ${required.value}: ${lastError()}`);
         continue;
       }
       let detail = ctypes.ArrayType(ctypes.uint8_t, required.value)();
@@ -249,16 +280,31 @@ function enumerate() {
       let info = new SP_DEVINFO_DATA();
       info.cbSize = SP_DEVINFO_DATA.size;
       if (!a.SetupDiGetDeviceInterfaceDetailW(set, iface.address(), detail.address(), required.value, null, info.address())) {
+        stats.detailFailed++;
+        note(`detail: ${lastError()}`);
         continue;
       }
       let path = ctypes.cast(detail.addressOfElement(4), ctypes.char16_t.ptr).readString();
+      if (classGuid) {
+        stats.described++;
+        continue;
+      }
       let col;
+      let began = Date.now();
       try {
-        col = describe(path);
+        col = describe(path, note);
       } catch (e) {
+        note(`describe threw: ${e.message}`);
         col = null;
       }
-      if (!col || blocked(col)) {
+      stats.slowest = Math.max(stats.slowest, Date.now() - began);
+      if (!col) {
+        stats.describeFailed++;
+        continue;
+      }
+      stats.described++;
+      if (blocked(col)) {
+        stats.blocked++;
         continue;
       }
       let parent = DWORD(0);
@@ -281,7 +327,8 @@ function enumerate() {
   } finally {
     a.SetupDiDestroyDeviceInfoList(set);
   }
-  return [...groups.values()];
+  stats.ms = Date.now() - start;
+  return { devices: [...groups.values()], stats };
 }
 
 /* ------------------------------------------------------------ device */
@@ -504,7 +551,7 @@ function command(msg) {
 onmessage = ({ data: msg }) => {
   try {
     if (msg.type == "enumerate") {
-      postMessage({ type: "devices", devices: enumerate() });
+      postMessage({ type: "devices", ...enumerate(msg.classGuid) });
     } else if (msg.type == "open") {
       let events = openDevice(msg.collections);
       postMessage({ type: "opened", ...events });

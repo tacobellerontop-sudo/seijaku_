@@ -94,7 +94,19 @@ export async function enumerate() {
   return devices;
 }
 
-export function listWindowsDevices() {
+/** The last Windows listing's stats (see enumerate in the worker). */
+export let lastListing = null;
+
+export async function listWindowsDevices(classGuid = null) {
+  let { devices, stats } = await runWorkerListing(classGuid);
+  lastListing = stats;
+  if (!devices.length && !classGuid) {
+    console.warn("Seijaku WebHID: no devices found", JSON.stringify(stats));
+  }
+  return devices;
+}
+
+function runWorkerListing(classGuid) {
   return new Promise((resolve, reject) => {
     let worker = new ChromeWorker(WORKER_URL);
     let timer = setTimeout(() => {
@@ -108,7 +120,7 @@ export function listWindowsDevices() {
     worker.onmessage = ({ data }) => {
       done();
       if (data.type == "devices") {
-        resolve(data.devices);
+        resolve({ devices: data.devices, stats: data.stats });
       } else {
         reject(new Error(data.error || "no devices"));
       }
@@ -117,7 +129,7 @@ export function listWindowsDevices() {
       done();
       reject(new Error(event.message));
     };
-    worker.postMessage({ type: "enumerate" });
+    worker.postMessage({ type: "enumerate", classGuid });
   });
 }
 
