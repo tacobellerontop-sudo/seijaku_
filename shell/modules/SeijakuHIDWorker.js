@@ -312,7 +312,7 @@ function openDevice(collections) {
   let a = api();
   let cols = [];
   for (let col of collections) {
-    let handle = openPath(col.path, GENERIC_READ | GENERIC_WRITE);
+    let handle = openPath(col.path, (GENERIC_READ | GENERIC_WRITE) >>> 0);
     if (isInvalid(handle)) {
       handle = openPath(col.path, GENERIC_READ);
     }
