@@ -124,7 +124,7 @@ export function listWindowsDevices() {
 /* ------------------------------------------------------------ open devices */
 
 /** An open device, shared by every page that opened it. */
-class OpenDevice {
+export class OpenDevice {
   constructor(info) {
     this.info = info;
     this.key = info.key;

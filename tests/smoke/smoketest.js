@@ -1399,6 +1399,64 @@
       return `${devices.length} devices: ${devices.map(d => d.productName || "?").join(", ").slice(0, 200)}`;
     });
 
+    // No HID device can be plugged into the test machine, so a named
+    // pipe stands in for one: the device worker opens it, waits on it
+    // for input reports and writes output reports to it with the same
+    // overlapped Windows calls it uses on a real device.
+    await check("WebHID device I/O through Windows (a named pipe as the device)", async () => {
+      const { ctypes } = ChromeUtils.importESModule("resource://gre/modules/ctypes.sys.mjs");
+      let k32 = ctypes.open("kernel32.dll");
+      let abi = ctypes.default_abi;
+      let DWORD = ctypes.uint32_t;
+      let CreateNamedPipeW = k32.declare("CreateNamedPipeW", abi, ctypes.voidptr_t, ctypes.char16_t.ptr, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, ctypes.voidptr_t);
+      let WriteFile = k32.declare("WriteFile", abi, ctypes.int32_t, ctypes.voidptr_t, ctypes.voidptr_t, DWORD, DWORD.ptr, ctypes.voidptr_t);
+      let ReadFile = k32.declare("ReadFile", abi, ctypes.int32_t, ctypes.voidptr_t, ctypes.voidptr_t, DWORD, DWORD.ptr, ctypes.voidptr_t);
+      let PeekNamedPipe = k32.declare("PeekNamedPipe", abi, ctypes.int32_t, ctypes.voidptr_t, ctypes.voidptr_t, DWORD, DWORD.ptr, DWORD.ptr, DWORD.ptr);
+      let CloseHandle = k32.declare("CloseHandle", abi, ctypes.int32_t, ctypes.voidptr_t);
+      let path = `\\\\.\\pipe\\seijaku-hid-smoke-${Date.now()}`;
+      let pipe = () => CreateNamedPipeW(path, 3, 4 | 2, 1, 64, 64, 0, null); // duplex, message mode
+      let info = {
+        key: "pipe",
+        collections: [{ path, inputLength: 9, outputLength: 9, featureLength: 0, inputReports: [5], outputReports: [7], featureReports: [] }],
+      };
+      let bytes = list => ctypes.ArrayType(ctypes.uint8_t, 9)(list.concat(Array(9 - list.length).fill(0)));
+
+      let server = pipe();
+      let inputs = [];
+      let gone = false;
+      let user = { deliverInput: (key, id, data) => inputs.push([id, ...new Uint8Array(data)]), deviceGone: () => (gone = true) };
+      let device = new HID.OpenDevice(info);
+      device.users.add(user);
+      await device.start();
+      let n = DWORD(0);
+      WriteFile(server, bytes([5, 1, 2, 3]).address(), 9, n.address(), null);
+      await waitFor("an input report from the worker", () => inputs.length);
+      assert(inputs[0][0] == 5 && inputs[0][1] == 1 && inputs[0][3] == 3 && inputs[0].length == 9, `input ${inputs[0]}`);
+      await device.command("sendReport", 7, Uint8Array.of(4, 5, 6).buffer);
+      let avail = DWORD(0);
+      await waitFor("the output report in the pipe", () => {
+        PeekNamedPipe(server, null, 0, null, avail.address(), null);
+        return avail.value >= 9;
+      });
+      let out = ctypes.ArrayType(ctypes.uint8_t, 9)();
+      ReadFile(server, out.address(), 9, n.address(), null);
+      assert(out[0] == 7 && out[1] == 4 && out[3] == 6, `output ${[...Array(9).keys()].map(i => out[i])}`);
+      let worker = device.worker;
+      device.release(user);
+      await waitFor("the device worker to stop", () => !device.worker && worker);
+      CloseHandle(server);
+
+      // Unplugging: the read fails and the pages that had it open hear so.
+      server = pipe();
+      let second = new HID.OpenDevice(info);
+      second.users.add(user);
+      await second.start();
+      CloseHandle(server);
+      await waitFor("the disconnect", () => gone);
+      k32.close();
+      return `input ${inputs[0].slice(0, 4)}, output ${out[0]},${out[1]}, stop and disconnect`;
+    });
+
     await check("WebHID: a site picks a device, then sends and receives reports", async () => {
       let page = await openAndLoad("hid.html");
       await waitFor("navigator.hid", () => page.title != "hid:waiting" && page.title);
