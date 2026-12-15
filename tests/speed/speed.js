@@ -57,20 +57,20 @@
         inInit = true;
       }
       depth++;
-      let t = Cu.now();
+      let t = performance.now();
       try {
         let r = fn.apply(this, args);
         if (top && name != "init" && r && typeof r.then == "function") {
-          let t2 = Cu.now();
+          let t2 = performance.now();
           r.then(() => {
-            results.init[name + " (until done)"] = Math.round(Cu.now() - t2 + (t2 - t));
+            results.init[name + " (until done)"] = Math.round(performance.now() - t2 + (t2 - t));
           }, () => {});
         }
         return r;
       } finally {
         depth--;
         if (top) {
-          results.init[name] = Math.round((results.init[name] || 0) + Cu.now() - t);
+          results.init[name] = Math.round((results.init[name] || 0) + performance.now() - t);
         }
         if (name == "init") {
           inInit = false;
@@ -227,7 +227,7 @@
       Seijaku.selectTab(tab);
       let done = await layers(tab.browser);
       results.warmSwitch.push(done ? done - t : null);
-      tab.el.dispatchEvent(new MouseEvent("mouseleave", { bubbles: false }));
+      tab.el.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
     }
   }
 

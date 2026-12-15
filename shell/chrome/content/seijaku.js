@@ -431,6 +431,8 @@ var Seijaku = {
     this.$tabbar.addEventListener("mousedown", this);
     this.$tabbar.addEventListener("auxclick", this);
     this.$tabbar.addEventListener("dblclick", this);
+    this.$tabbar.addEventListener("mouseover", this);
+    this.$tabbar.addEventListener("mouseout", this);
     this.initFindBar();
     document.getElementById("nav-back").addEventListener("click", () => this.selectedBrowser?.goBack());
     document.getElementById("nav-forward").addEventListener("click", () => this.selectedBrowser?.goForward());
@@ -553,6 +555,8 @@ var Seijaku = {
       this.maybeCheckForUpdates();
     }
     this._initDone = true;
+    // The first waiting home page, once start-up has settled.
+    this.schedulePreload(3000);
   },
 
   /** Reads the private flag from the engine and the window argument.
@@ -912,6 +916,10 @@ var Seijaku = {
     if (topic == "nsPref:changed" && data.startsWith(PREF)) {
       if (data == PREF + "theme" || data.startsWith(PREF + "theme.")) {
         this.applyTheme();
+      }
+      if (data == PREF + "homepage" || data == PREF + "tabs.preloadHome") {
+        this.dropPreloadedHome();
+        this.schedulePreload();
       }
       if (data == PREF + "trackingprotection") {
         this.applyTrackingProtection();
@@ -2627,6 +2635,74 @@ var Seijaku = {
     return this.pref("searchUrl", "https://duckduckgo.com/?q=%s").replace("%s", encodeURIComponent(text));
   },
 
+  // -------------------------------------------------------------- early connections
+  //
+  // Opening a secure connection (DNS, TCP, TLS) costs one to three
+  // network round trips before a site can send anything. Firefox's
+  // address bar starts that early, while you are still typing or
+  // pointing; so does Seijaku, only where a visit is likely: the search
+  // engine when a search box takes the focus, a typed address whose
+  // site you already know (an open tab, a bookmark, history), and a
+  // suggestion or home-page bookmark under the pointer. Nothing is
+  // requested from the site; an unused connection just closes.
+
+  preconnect(url) {
+    if (!this.pref("preconnect", true)) {
+      return;
+    }
+    let uri;
+    try {
+      uri = Services.io.newURI(url);
+    } catch (e) {
+      return;
+    }
+    if (uri.scheme != "https" && uri.scheme != "http") {
+      return;
+    }
+    let now = Date.now();
+    this._preconnected ||= new Map();
+    if (now - (this._preconnected.get(uri.prePath) || 0) < 10000) {
+      return;
+    }
+    this._preconnected.set(uri.prePath, now);
+    try {
+      let principal = Services.scriptSecurityManager.createContentPrincipal(uri, {
+        privateBrowsingId: this.isPrivate ? 1 : 0,
+      });
+      Services.io.speculativeConnect(uri, principal, null, false);
+    } catch (e) { /* the visit just connects as usual */ }
+  },
+
+  preconnectSearch() {
+    this.preconnect(this.searchURL(""));
+  },
+
+  /** As an address is typed: connect early if it is the search engine
+      or a site already known here, never a half-typed stranger. */
+  preconnectTyped(text) {
+    if (!text?.trim()) {
+      return;
+    }
+    let url;
+    try {
+      url = this.urlFor(text);
+    } catch (e) {
+      return;
+    }
+    let hostOf = u => /^https?:\/\/([^/?#]+)/i.exec(u || "")?.[1]?.toLowerCase();
+    let host = hostOf(url);
+    if (!host) {
+      return;
+    }
+    let known = hostOf(this.searchURL("")) == host ||
+      this.tabs.some(t => hostOf(t.url) == host) ||
+      (this._data?.bookmarks || []).some(b => hostOf(b.url) == host) ||
+      (this._data?.history || []).some(h => hostOf(h.url) == host);
+    if (known) {
+      this.preconnect(url);
+    }
+  },
+
   goHome() {
     let browser = this.selectedBrowser;
     if (browser) {
@@ -3219,7 +3295,99 @@ var Seijaku = {
   },
 
   newTab() {
-    return this.openTab(this.homepage());
+    let preloaded = this.takePreloadedHome();
+    let tab = this.openTab(this.homepage(), preloaded ? { preloadedBrowser: preloaded } : {});
+    if (preloaded) {
+      // Built a while ago: the time of day, the counts and the
+      // bookmarks are brought up to date now that it shows.
+      try {
+        let win = preloaded.contentWindow;
+        win.dispatchEvent(new win.CustomEvent("seijaku-home-shown"));
+      } catch (e) { /* the page refreshes itself next time */ }
+    }
+    this.schedulePreload();
+    return tab;
+  },
+
+  // -------------------------------------------------------------- new tab, ready in advance
+  //
+  // Ctrl+T used to build the home page from nothing every time. Like
+  // Firefox's preloaded new tab, one home page now waits hidden in each
+  // window, built when the browser is idle; Ctrl+T takes it, and the
+  // next one is built a moment later. It is the browser's own page in
+  // the browser's own process (no page process, no network), a few MB
+  // at most. Settings > Performance can turn it off
+  // (seijaku.tabs.preloadHome).
+
+  schedulePreload(delay = 1000) {
+    if (this.isPopup || this._preloaded) {
+      return;
+    }
+    clearTimeout(this._preloadTimer);
+    this._preloadTimer = setTimeout(() => {
+      window.requestIdleCallback(() => this.preloadHome(), { timeout: 5000 });
+    }, delay);
+  },
+
+  preloadHome() {
+    if (this._preloaded || this.isPopup || this._closing || this._quitting || window.closed ||
+        this.homepage() != "seijaku:home" || !this.pref("tabs.preloadHome", true)) {
+      return;
+    }
+    let url = realURL("seijaku:home");
+    let remoteType = ChromeUtils.predictRemoteTypeForURI(url, { window });
+    if (remoteType != E10SUtils.NOT_REMOTE) {
+      return;
+    }
+    let b = this.createBrowser({ remoteType });
+    b.setAttribute("seijaku-preloaded", "true");
+    this.$content.append(b);
+    b.docShellIsActive = false;
+    this._preloaded = b;
+    this.load(b, "seijaku:home");
+  },
+
+  /** The waiting home page, if it is ready and still the home page. */
+  takePreloadedHome() {
+    let b = this._preloaded;
+    this._preloaded = null;
+    if (!b) {
+      return null;
+    }
+    let doc = null;
+    try {
+      doc = b.contentDocument;
+    } catch (e) { /* not usable */ }
+    let ok = b.isConnected && this.homepage() == "seijaku:home" && this.pref("tabs.preloadHome", true) &&
+      doc?.readyState == "complete" && doc.documentURI == realURL("seijaku:home");
+    if (!ok) {
+      b.remove();
+      return null;
+    }
+    b.removeAttribute("seijaku-preloaded");
+    return b;
+  },
+
+  /** Drops the waiting home page (setting turned off, home changed). */
+  dropPreloadedHome() {
+    clearTimeout(this._preloadTimer);
+    this._preloaded?.remove();
+    this._preloaded = null;
+  },
+
+  /** A tab takes over the waiting home page's browser. */
+  adoptBrowser(tab, b) {
+    tab.browser = b;
+    b.tab = tab;
+    this.listen(tab);
+    tab.title = b.contentTitle || "";
+    tab.security = "internal";
+    if (tab === this.selected) {
+      this.showTab(tab);
+    }
+    tab.update();
+    this.tabEvent("TabBrowserInserted", tab, { onCreation: true });
+    return b;
   },
 
   openPage(name, hash = "") {
@@ -3742,6 +3910,7 @@ var Seijaku = {
       this._suggestItems = this.suggestMatches(input.value);
       this._suggestIndex = -1;
       this.showSuggest();
+      this.preconnectTyped(input.value);
     });
     input.addEventListener("keydown", event => {
       if (event.key == "ArrowDown") {
@@ -3846,6 +4015,7 @@ var Seijaku = {
       input.focus();
       input.select();
     } catch (e) { /* focus is best-effort */ }
+    this.preconnectSearch();
   },
 
   hideFloatingBar() {
@@ -3955,6 +4125,11 @@ var Seijaku = {
       row.append(title, url);
       // Mousedown, not click: the panel would hide on blur first
       // and the click would never land.
+      row.addEventListener("mouseenter", () => {
+        if (!item.tab) {
+          this.preconnect(item.url);
+        }
+      });
       row.addEventListener("mousedown", event => {
         event.preventDefault();
         this.hideFloatingBar();
@@ -3981,7 +4156,11 @@ var Seijaku = {
         (this._suggestIndex + delta + this._suggestItems.length) % this._suggestItems.length;
     }
     this.showSuggest();
-    document.getElementById("urlbar-input").value = this._suggestItems[this._suggestIndex].url;
+    let item = this._suggestItems[this._suggestIndex];
+    document.getElementById("urlbar-input").value = item.url;
+    if (!item.tab) {
+      this.preconnect(item.url);
+    }
   },
 
   updateNavButtons() {
@@ -4119,7 +4298,7 @@ var Seijaku = {
     this.$content.append(b);
     this.listen(tab);
     if (tab === this.selected) {
-      this.activate(tab);
+      this.showTab(tab);
     }
     tab.update();
     this.tabEvent("TabBrowserInserted", tab, { onCreation: !!tab._opening });
@@ -4293,6 +4472,8 @@ var Seijaku = {
       // lightest possible restore: ten tabs cost almost nothing at start.
       tab.title = options.title || "";
       tab.update();
+    } else if (options.preloadedBrowser) {
+      this.adoptBrowser(tab, options.preloadedBrowser);
     } else {
       let b = this.attachBrowser(tab, options);
       if (!options.skipLoad && tab.url != "about:blank") {
@@ -4393,7 +4574,6 @@ var Seijaku = {
     if (previous && previous !== tab) {
       previous.el.removeAttribute("selected");
       previous.lastActive = Date.now();
-      this.deactivate(previous);
     }
     this.selected = tab;
     tab.lastActive = Date.now();
@@ -4405,10 +4585,129 @@ var Seijaku = {
     if (tab.asleep) {
       this.wake(tab);
     }
-    this.activate(tab);
-    tab.browser?.focus();
+    this.showTab(tab);
     this.updateTitle();
     this.updateNavButtons();
+  },
+
+  // -------------------------------------------------------------- tab switching
+  //
+  // A page in another process has to paint before it can be shown.
+  // Showing its browser at once (as Seijaku used to) put up an empty
+  // frame for a moment on every switch; Firefox instead keeps the old
+  // page on screen until the new one has painted, for at most 400 ms,
+  // and so does this. The strip shows the new tab as selected at once.
+  // Resting the pointer on a tab starts that paint early (warmTab), so
+  // by the time the click lands the page is usually ready.
+
+  /** Brings the selected tab's page on screen, now or once painted. */
+  showTab(tab) {
+    let b = tab.browser;
+    let pending = this._switch;
+    this._switch = null;
+    if (pending) {
+      clearTimeout(pending.timer);
+      window.removeEventListener("MozLayerTreeReady", pending.onReady);
+      // A switch passed over before it showed: that page goes quiet.
+      if (pending.tab !== tab && pending.tab !== this._shown && pending.tab.browser) {
+        this.deactivate(pending.tab);
+      }
+    }
+    if (!b) {
+      return;
+    }
+    this.cancelWarm(tab);
+    b.docShellIsActive = true;
+    let shown = this._shown;
+    let wait = shown && shown !== tab && shown.browser && this.tabs.includes(shown) &&
+      tab._everShown && b.hasAttribute("remote") && !b.hasLayers && !document.fullscreenElement;
+    if (!wait) {
+      this.revealTab(tab);
+      return;
+    }
+    let onReady = event => {
+      if (event.originalTarget === b) {
+        this.revealTab(tab);
+      }
+    };
+    window.addEventListener("MozLayerTreeReady", onReady);
+    this._switch = { tab, onReady, timer: setTimeout(() => this.revealTab(tab), 400) };
+  },
+
+  revealTab(tab) {
+    let pending = this._switch;
+    if (pending) {
+      clearTimeout(pending.timer);
+      window.removeEventListener("MozLayerTreeReady", pending.onReady);
+      this._switch = null;
+    }
+    if (tab !== this.selected || !tab.browser) {
+      return;
+    }
+    let focused = document.activeElement;
+    let hadPageFocus = !focused || focused === document.body || focused === document.documentElement ||
+      focused.localName == "browser";
+    for (let other of this.tabs) {
+      if (other !== tab && other.browser?.hasAttribute("selected")) {
+        this.deactivate(other);
+      }
+    }
+    this.activate(tab);
+    this._shown = tab;
+    let first = !tab._everShown;
+    tab._everShown = true;
+    if (first || hadPageFocus) {
+      tab.browser.focus();
+    }
+  },
+
+  /** The pointer rests on a tab: its page starts painting now, so the
+      click shows it at once (Firefox's tab warming, at most 3 tabs). */
+  warmTab(tab) {
+    let b = tab?.browser;
+    if (!b || tab === this.selected || !b.hasAttribute("remote") || !this.pref("tabs.warmOnHover", true)) {
+      return;
+    }
+    this._warm ||= [];
+    clearTimeout(tab._unwarmTimer);
+    if (!this._warm.includes(tab)) {
+      this._warm.push(tab);
+      while (this._warm.length > 3) {
+        this.unwarmTab(this._warm[0]);
+      }
+      try {
+        b.renderLayers = true;
+      } catch (e) { /* a page between processes; the click still works */ }
+    }
+  },
+
+  /** The pointer left: a tab it warmed but never clicked stops
+      painting after 2 s. */
+  coolTab(tab) {
+    if (!tab || !this._warm?.includes(tab)) {
+      return;
+    }
+    clearTimeout(tab._unwarmTimer);
+    tab._unwarmTimer = setTimeout(() => this.unwarmTab(tab), 2000);
+  },
+
+  unwarmTab(tab) {
+    clearTimeout(tab._unwarmTimer);
+    this._warm = (this._warm || []).filter(t => t !== tab);
+    let pending = this._switch?.tab === tab;
+    if (tab !== this.selected && !pending && tab.browser && !tab.browser.hasAttribute("selected")) {
+      try {
+        tab.browser.renderLayers = false;
+      } catch (e) { /* already gone quiet */ }
+    }
+  },
+
+  /** A selected tab is no longer just warm. */
+  cancelWarm(tab) {
+    clearTimeout(tab._unwarmTimer);
+    if (this._warm) {
+      this._warm = this._warm.filter(t => t !== tab);
+    }
   },
 
   closeTab(tab = this.selected, { force = false } = {}) {
@@ -5828,6 +6127,19 @@ var Seijaku = {
           this.selectTab(tab);
           event.preventDefault();
           this.startTabDrag(tab, event);
+        }
+        break;
+      }
+      case "mouseover":
+      case "mouseout": {
+        let tab = event.target.closest?.(".tab")?.tab;
+        let into = event.relatedTarget?.closest?.(".tab")?.tab;
+        if (tab && tab !== into) {
+          if (event.type == "mouseover") {
+            this.warmTab(tab);
+          } else {
+            this.coolTab(tab);
+          }
         }
         break;
       }
