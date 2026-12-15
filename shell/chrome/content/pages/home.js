@@ -117,6 +117,8 @@ function renderFrequent() {
     }
     item.append(tile, name);
     item.addEventListener("click", () => go(mark.url));
+    // Pointing at a bookmark starts its connection (see Seijaku.preconnect).
+    item.addEventListener("mouseenter", () => shell()?.preconnect(mark.url));
     let remove = document.createElement("button");
     remove.type = "button";
     remove.className = "freq-remove";
@@ -243,6 +245,10 @@ window.addEventListener("DOMContentLoaded", () => {
       go(input.value);
     }
   });
+  // The search engine's connection starts as the box takes the focus,
+  // and a known site's as its address is typed (Seijaku.preconnect).
+  input.addEventListener("focus", () => shell()?.preconnectSearch());
+  input.addEventListener("input", () => shell()?.preconnectTyped(input.value));
   input.focus();
   renderGreeting();
   renderCounts();

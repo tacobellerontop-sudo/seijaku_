@@ -17,6 +17,8 @@ pref("seijaku.limiter.ram.mb", 2048);
 pref("seijaku.limiter.cpu.enabled", false);    // CPU limiter: tighter background timers, sleeps the busiest background tab
 pref("seijaku.limiter.cpu.percent", 50);       // share of the whole processor
 pref("seijaku.media.pauseHiddenVideo", true);  // silent videos pause in background tabs (Settings > Performance)
+pref("seijaku.tabs.warmOnHover", true);        // a tab under the pointer starts painting before the click
+pref("seijaku.preconnect", true);              // early connections to the search engine and known sites (Settings > Performance)
 pref("seijaku.webhid.enabled", true);          // navigator.hid for secure pages (SeijakuHIDParent.sys.mjs)
 pref("seijaku.tabs.position", "top");           // top, bottom, left or right (Settings)
 pref("seijaku.startup", "restore");            // restore, home or blank (Settings)

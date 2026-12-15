@@ -298,6 +298,7 @@ window.addEventListener("DOMContentLoaded", () => {
    page is on screen. */
 function initLimiter() {
   bindBool("setting-pause-hidden-video", "seijaku.media.pauseHiddenVideo");
+  bindBool("setting-preconnect", "seijaku.preconnect");
   let L;
   try {
     L = ChromeUtils.importESModule("resource://seijaku/Limiter.sys.mjs");

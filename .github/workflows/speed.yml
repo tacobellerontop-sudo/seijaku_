@@ -1,0 +1,54 @@
+name: Speed
+
+# Times what a person waits for (tests/speed): cold and warm start, new
+# tab, opening real sites, switching tabs. Builds this branch and the
+# main branch on the same Windows runner and runs them interleaved, so
+# the table compares like with like. Nothing is published.
+
+on:
+  push:
+    branches: ['claude/**']
+    paths: ['shell/**', 'tests/speed/**', 'scripts/build/**', '.github/workflows/speed.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  speed:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Larger screen
+        shell: pwsh
+        continue-on-error: true
+        run: Set-DisplayResolution -Width 1600 -Height 900 -Force
+
+      - name: Python packages
+        shell: pwsh
+        run: python -m pip install --quiet psutil
+
+      - name: Download Mozilla's Gecko (Firefox release build)
+        shell: pwsh
+        run: Invoke-WebRequest "https://download.mozilla.org/?product=firefox-latest-ssl&os=win64&lang=en-US" -OutFile "$env:RUNNER_TEMP\firefox-setup.exe"
+
+      - name: Package this branch and main
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts\build\package.ps1 -Installer "$env:RUNNER_TEMP\firefox-setup.exe" -Out out
+          git worktree add "$env:RUNNER_TEMP\main" origin/main
+          powershell -ExecutionPolicy Bypass -File "$env:RUNNER_TEMP\main\scripts\build\package.ps1" -Installer "$env:RUNNER_TEMP\firefox-setup.exe" -Out "$env:RUNNER_TEMP\out-main"
+
+      - name: Run the speed benchmark
+        shell: pwsh
+        run: python tests\speed\speed.py --app "main=$env:RUNNER_TEMP\out-main\seijaku" --app "branch=out\seijaku" --runs 6 --out speed-results
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: speed-results
+          path: speed-results
