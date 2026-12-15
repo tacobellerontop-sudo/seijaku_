@@ -298,7 +298,6 @@ window.addEventListener("DOMContentLoaded", () => {
    page is on screen. */
 function initLimiter() {
   bindBool("setting-pause-hidden-video", "seijaku.media.pauseHiddenVideo");
-  bindBool("setting-preload-home", "seijaku.tabs.preloadHome");
   bindBool("setting-preconnect", "seijaku.preconnect");
   let L;
   try {

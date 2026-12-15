@@ -268,16 +268,6 @@ window.addEventListener("DOMContentLoaded", () => {
   // The shell says when bookmarks change (Ctrl+D in another tab, the
   // bookmarks page, the + form), so the row is never stale.
   window.addEventListener("seijaku-bookmarks", refreshBookmarks);
-  // Ctrl+T shows a home page that was built ahead of time (see
-  // Seijaku.preloadHome): bring it up to date as it comes on screen.
-  window.addEventListener("seijaku-home-shown", () => {
-    input.value = "";
-    renderGreeting();
-    renderCounts();
-    refreshBookmarks();
-    showSleeping();
-    loadWeather();
-  });
   document.getElementById("count-bookmarks-row").addEventListener("click", () => shell()?.openPage("bookmarks"));
   document.getElementById("count-history-row").addEventListener("click", () => shell()?.openPage("history"));
   document.getElementById("count-settings-row").addEventListener("click", () => shell()?.openPage("settings"));

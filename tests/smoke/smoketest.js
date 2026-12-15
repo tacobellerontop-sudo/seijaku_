@@ -919,26 +919,11 @@
       Seijaku.closeTab(page);
     });
 
-    await check("Ctrl+T takes a home page built in advance, up to date, and builds the next", async () => {
-      let ready = () => {
-        let doc = Seijaku._preloaded?.contentDocument;
-        return doc?.readyState == "complete" && doc.getElementById("count-tabs") ? Seijaku._preloaded : null;
-      };
-      let waiting = await waitFor("a home page waiting", ready);
-      assert(!waiting.hasAttribute("selected"), "the waiting home page is on screen");
-      Seijaku.newTabWithBar();
-      let home = Seijaku.selected;
-      assert(home.browser === waiting, "Ctrl+T built a new page instead of taking the waiting one");
-      let doc = home.browser.contentDocument;
-      await waitFor("the search box to have the focus", () => doc.activeElement?.id == "search");
-      await waitFor("the tab count to be current", () =>
-        doc.getElementById("count-tabs").textContent == String(Seijaku.tabs.length));
-      let next = await waitFor("the next home page waiting", () => ready() !== waiting && ready());
-      Seijaku.closeTab(home);
-      // Typing into the box connects early to known sites; it must never throw.
+    await check("early connections never throw", () => {
       Seijaku.preconnect(BASE);
+      Seijaku.preconnectSearch();
       Seijaku.preconnectTyped("example.com");
-      return `next waiting: ${!!next}`;
+      Seijaku.preconnectTyped("search words");
     });
 
     await check("Ctrl+T opens home without the bar; Ctrl+L opens the bar", async () => {

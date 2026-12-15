@@ -559,8 +559,6 @@ var Seijaku = {
       this.maybeCheckForUpdates();
     }
     this._initDone = true;
-    // The first waiting home page, once start-up has settled.
-    this.schedulePreload(3000);
   },
 
   /** Reads the private flag from the engine and the window argument.
@@ -920,10 +918,6 @@ var Seijaku = {
     if (topic == "nsPref:changed" && data.startsWith(PREF)) {
       if (data == PREF + "theme" || data.startsWith(PREF + "theme.")) {
         this.applyTheme();
-      }
-      if (data == PREF + "homepage" || data == PREF + "tabs.preloadHome") {
-        this.dropPreloadedHome();
-        this.schedulePreload();
       }
       if (data == PREF + "trackingprotection") {
         this.applyTrackingProtection();
@@ -3299,99 +3293,7 @@ var Seijaku = {
   },
 
   newTab() {
-    let preloaded = this.takePreloadedHome();
-    let tab = this.openTab(this.homepage(), preloaded ? { preloadedBrowser: preloaded } : {});
-    if (preloaded) {
-      // Built a while ago: the time of day, the counts and the
-      // bookmarks are brought up to date now that it shows.
-      try {
-        let win = preloaded.contentWindow;
-        win.dispatchEvent(new win.CustomEvent("seijaku-home-shown"));
-      } catch (e) { /* the page refreshes itself next time */ }
-    }
-    this.schedulePreload();
-    return tab;
-  },
-
-  // -------------------------------------------------------------- new tab, ready in advance
-  //
-  // Ctrl+T used to build the home page from nothing every time. Like
-  // Firefox's preloaded new tab, one home page now waits hidden in each
-  // window, built when the browser is idle; Ctrl+T takes it, and the
-  // next one is built a moment later. It is the browser's own page in
-  // the browser's own process (no page process, no network), a few MB
-  // at most. Settings > Performance can turn it off
-  // (seijaku.tabs.preloadHome).
-
-  schedulePreload(delay = 1000) {
-    if (this.isPopup || this._preloaded) {
-      return;
-    }
-    clearTimeout(this._preloadTimer);
-    this._preloadTimer = setTimeout(() => {
-      window.requestIdleCallback(() => this.preloadHome(), { timeout: 5000 });
-    }, delay);
-  },
-
-  preloadHome() {
-    if (this._preloaded || this.isPopup || this._closing || this._quitting || window.closed ||
-        this.homepage() != "seijaku:home" || !this.pref("tabs.preloadHome", true)) {
-      return;
-    }
-    let url = realURL("seijaku:home");
-    let remoteType = ChromeUtils.predictRemoteTypeForURI(url, { window });
-    if (remoteType != E10SUtils.NOT_REMOTE) {
-      return;
-    }
-    let b = this.createBrowser({ remoteType });
-    b.setAttribute("seijaku-preloaded", "true");
-    this.$content.append(b);
-    b.docShellIsActive = false;
-    this._preloaded = b;
-    this.load(b, "seijaku:home");
-  },
-
-  /** The waiting home page, if it is ready and still the home page. */
-  takePreloadedHome() {
-    let b = this._preloaded;
-    this._preloaded = null;
-    if (!b) {
-      return null;
-    }
-    let doc = null;
-    try {
-      doc = b.contentDocument;
-    } catch (e) { /* not usable */ }
-    let ok = b.isConnected && this.homepage() == "seijaku:home" && this.pref("tabs.preloadHome", true) &&
-      doc?.readyState == "complete" && doc.documentURI == realURL("seijaku:home");
-    if (!ok) {
-      b.remove();
-      return null;
-    }
-    b.removeAttribute("seijaku-preloaded");
-    return b;
-  },
-
-  /** Drops the waiting home page (setting turned off, home changed). */
-  dropPreloadedHome() {
-    clearTimeout(this._preloadTimer);
-    this._preloaded?.remove();
-    this._preloaded = null;
-  },
-
-  /** A tab takes over the waiting home page's browser. */
-  adoptBrowser(tab, b) {
-    tab.browser = b;
-    b.tab = tab;
-    this.listen(tab);
-    tab.title = b.contentTitle || "";
-    tab.security = "internal";
-    if (tab === this.selected) {
-      this.showTab(tab);
-    }
-    tab.update();
-    this.tabEvent("TabBrowserInserted", tab, { onCreation: true });
-    return b;
+    return this.openTab(this.homepage());
   },
 
   openPage(name, hash = "") {
@@ -4476,8 +4378,6 @@ var Seijaku = {
       // lightest possible restore: ten tabs cost almost nothing at start.
       tab.title = options.title || "";
       tab.update();
-    } else if (options.preloadedBrowser) {
-      this.adoptBrowser(tab, options.preloadedBrowser);
     } else {
       let b = this.attachBrowser(tab, options);
       if (!options.skipLoad && tab.url != "about:blank") {
