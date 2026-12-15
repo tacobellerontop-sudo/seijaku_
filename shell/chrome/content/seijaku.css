@@ -790,14 +790,22 @@ body {
   min-height: 0;
   background: var(--bar-bg);
 }
+/* Pages not on screen are hidden from view only, the way Firefox's
+   tab panels are: visibility: hidden would also tell a page's process
+   that it is under a hidden element, so it would not paint for a tab
+   switch until shown, and the switch would wait on that (see
+   Seijaku.showTab). Whether a page is active (runs its animations,
+   counts as visible to scripts) is the browser's own docShellIsActive. */
 #content > browser {
   grid-area: 1 / 1;
   min-width: 0;
   min-height: 0;
-  visibility: hidden;
+  -moz-subtree-hidden-only-visually: 1;
+  pointer-events: none;
 }
 #content > browser[selected] {
-  visibility: visible;
+  -moz-subtree-hidden-only-visually: 0;
+  pointer-events: auto;
 }
 
 /* ---- Bottom: the message line (hidden by default) ---- */

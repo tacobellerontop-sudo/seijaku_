@@ -122,7 +122,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--app", action="append", required=True, help="name=path of a packaged build")
     ap.add_argument("--runs", type=int, default=5)
-    ap.add_argument("--full-runs", type=int, default=2)
+    ap.add_argument("--full-runs", type=int, default=3)
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     apps = dict(a.split("=", 1) for a in args.app)
@@ -166,7 +166,8 @@ def main():
                            ("windowLoad", "window loaded"), ("initEnd", "shell init done"),
                            ("homeReady", "home ready (from process start)")]:
             row(f"{kind} start: {label}", lambda d, kind=kind, key=key: med(x.get("startup", {}).get(key) for x in d[kind]))
-    row("new tab (Ctrl+T)", lambda d: med(v for x in d["full"] for v in x.get("newtab", [])))
+    row("new tab (Ctrl+T): page built and focused", lambda d: med(v for x in d["full"] for v in x.get("newtabBuilt", [])))
+    row("new tab (Ctrl+T): on screen", lambda d: med(v for x in d["full"] for v in x.get("newtab", [])))
     for site in SITES:
         host = site.split("/")[2]
         row(f"{host}: first paint", lambda d, s=site: med(p.get("fcp") for x in d["full"] for p in x.get("pages", []) if p["url"] == s))

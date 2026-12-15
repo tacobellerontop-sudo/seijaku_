@@ -161,7 +161,7 @@ const SESSION_FILE = "seijaku-session.json";
 const DATA_FILE = "seijaku-data.json";
 const HISTORY_LIMIT = 1000;
 const MESSAGE_MS = 4000;
-const SEIJAKU_VERSION = "1.0.15";
+const SEIJAKU_VERSION = "1.0.16";
 const UPDATE_REPO = "tacobellerontop-sudo/seijaku_";
 const UPDATE_CHECK_MS = 24 * 60 * 60 * 1000;
 // Session and data writes are batched: a page load reports its
@@ -472,7 +472,11 @@ var Seijaku = {
       }
     });
     this.loadData();
-    this.initDownloads();
+    // The engine's download list takes a few hundred ms of module
+    // loading to set up, and nothing needs it before the first page is
+    // on screen: a download started sooner is still reported to the
+    // list's view once it attaches.
+    window.requestIdleCallback(() => this.initDownloads(), { timeout: 1500 });
     this.updateUndoButton();
     this.initFloatingBar();
     this.initPalette();

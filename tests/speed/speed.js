@@ -26,7 +26,7 @@
   const frame = () => new Promise(r => window.requestAnimationFrame(() => r()));
   const prefs = Services.prefs;
   const mode = prefs.getStringPref("seijaku.speed.mode", "startup");
-  const results = { mode, startup: {}, init: {}, newtab: [], pages: [], switch: [], warmSwitch: [], errors: [] };
+  const results = { mode, startup: {}, init: {}, newtab: [], newtabBuilt: [], pages: [], switch: [], warmSwitch: [], errors: [] };
   const save = () => IOUtils.writeJSON(PathUtils.join(PathUtils.profileDir, "speed-results.json"), results);
 
   try {
@@ -117,7 +117,7 @@
   async function layers(browser, limit = 3000) {
     let start = Date.now();
     while (Date.now() - start < limit) {
-      if (browser.hasLayers && browser.checkVisibility?.({ visibilityProperty: true }) !== false) {
+      if (browser.hasLayers && browser.hasAttribute("selected")) {
         await frame();
         return Date.now();
       }
@@ -156,6 +156,16 @@
       Seijaku.newTabWithBar();
       let tab = Seijaku.selected;
       try {
+        // Built and focused (before any paint), then painted.
+        let start = Date.now();
+        while (Date.now() - start < 5000) {
+          let doc = tab.browser?.contentDocument;
+          if (doc?.readyState == "complete" && doc.activeElement?.id == "search") {
+            results.newtabBuilt.push(Date.now() - t);
+            break;
+          }
+          await new Promise(r => Services.tm.dispatchToMainThread(r));
+        }
         let done = await homeReady(tab, 5000);
         results.newtab.push(done - t);
       } catch (e) {
