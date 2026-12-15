@@ -251,6 +251,31 @@
       assert(order.every((t, n) => t === Seijaku.tabs[n]), "strip order differs from the tab list");
     });
 
+    await check("a tab switch shows only the new page, and the old one goes quiet", async () => {
+      let other = await openAndLoad("links.html");
+      let shown = () => [...document.querySelectorAll("#content > browser[selected]")];
+      Seijaku.selectTab(tab);
+      await waitFor("the first page on screen", () => shown().length == 1 && shown()[0] === tab.browser);
+      Seijaku.selectTab(other);
+      assert(Seijaku.selected === other, "the strip did not select the tab");
+      await waitFor("the new page on screen, alone", () =>
+        shown().length == 1 && shown()[0] === other.browser &&
+        other.browser.docShellIsActive && !tab.browser.docShellIsActive);
+      // Quick switches in a row end on the last one, with one page shown.
+      Seijaku.selectTab(tab);
+      Seijaku.selectTab(other);
+      Seijaku.selectTab(tab);
+      await waitFor("the last-picked page on screen, alone", () =>
+        shown().length == 1 && shown()[0] === tab.browser && !other.browser.docShellIsActive);
+      // Pointing at a tab warms it; leaving it cools it again.
+      Seijaku.warmTab(other);
+      assert(other.browser.renderLayers, "pointing at the tab did not start its paint");
+      Seijaku.coolTab(other);
+      await waitFor("the tab to go quiet after the pointer left", () => !other.browser.renderLayers, 6000);
+      Seijaku.closeTab(other);
+      return `${shown().length} page shown`;
+    });
+
     await check("find locates text on a web page", async () => {
       document.getElementById("find-input").value = "needle";
       let data = await finderResult(tab.browser, () => Seijaku.findInPage());
@@ -892,6 +917,28 @@
       assert(star.hasAttribute("bookmarked"), "the star does not show bookmarked");
       await waitFor("the open bookmarks page to list it", listed);
       Seijaku.closeTab(page);
+    });
+
+    await check("Ctrl+T takes a home page built in advance, up to date, and builds the next", async () => {
+      let ready = () => {
+        let doc = Seijaku._preloaded?.contentDocument;
+        return doc?.readyState == "complete" && doc.getElementById("count-tabs") ? Seijaku._preloaded : null;
+      };
+      let waiting = await waitFor("a home page waiting", ready);
+      assert(!waiting.hasAttribute("selected"), "the waiting home page is on screen");
+      Seijaku.newTabWithBar();
+      let home = Seijaku.selected;
+      assert(home.browser === waiting, "Ctrl+T built a new page instead of taking the waiting one");
+      let doc = home.browser.contentDocument;
+      await waitFor("the search box to have the focus", () => doc.activeElement?.id == "search");
+      await waitFor("the tab count to be current", () =>
+        doc.getElementById("count-tabs").textContent == String(Seijaku.tabs.length));
+      let next = await waitFor("the next home page waiting", () => ready() !== waiting && ready());
+      Seijaku.closeTab(home);
+      // Typing into the box connects early to known sites; it must never throw.
+      Seijaku.preconnect(BASE);
+      Seijaku.preconnectTyped("example.com");
+      return `next waiting: ${!!next}`;
     });
 
     await check("Ctrl+T opens home without the bar; Ctrl+L opens the bar", async () => {
